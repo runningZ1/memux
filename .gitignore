@@ -1,0 +1,9 @@
+/Docs/
+/.work/
+/node_modules/
+/dist/
+/coverage/
+*.tgz
+.env
+.env.*
+/.claude/settings.local.json
