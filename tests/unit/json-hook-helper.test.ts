@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  hasAntigravityHook,
   hasSessionStartHook,
+  mergeAntigravityHook,
   mergeSessionStartHook,
+  removeAntigravityHook,
   removeMemuxHooks,
 } from '../../src/adapters/shared/json-hook-helper.js';
 
@@ -42,5 +45,28 @@ describe('JSON hook merge boundary', () => {
 
   it('does not create a hooks object when hooks are not requested', () => {
     expect(mergeSessionStartHook({ unrelated: true }, 'claude', false)).toEqual({ unrelated: true });
+  });
+
+  it('writes Antigravity provider-keyed SessionStart handlers', () => {
+    const input = {
+      orca: { Stop: [{ type: 'command', command: 'user-stop', timeout: 5 }] },
+    };
+    const merged = mergeAntigravityHook(input, 'antigravity');
+    expect(merged).toEqual({
+      orca: { Stop: [{ type: 'command', command: 'user-stop', timeout: 5 }] },
+      memux: {
+        SessionStart: [
+          {
+            type: 'command',
+            command: 'memux hook session-start --cli antigravity',
+            timeout: 10,
+          },
+        ],
+      },
+    });
+    expect(hasAntigravityHook(merged, 'antigravity')).toBe(true);
+    expect(mergeAntigravityHook(merged, 'antigravity')).toEqual(merged);
+    expect(removeAntigravityHook(merged, 'antigravity')).toEqual(input);
+    expect(input).toHaveProperty('orca');
   });
 });

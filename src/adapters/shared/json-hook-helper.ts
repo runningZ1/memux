@@ -70,3 +70,63 @@ export function hasSessionStartHook(config: Record<string, unknown>, id: Adapter
     )
   );
 }
+
+// Antigravity 的 hooks.json 以 hook provider 名称为键，事件下直接放 handler 列表。
+const ANTIGRAVITY_PROVIDER = 'memux';
+
+function antigravityHandlers(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) throw new TypeError('Antigravity hook event must be an array.');
+  return value.map((handler) => object(handler, 'Antigravity hook handler'));
+}
+
+export function removeAntigravityHook(
+  config: Record<string, unknown>,
+  id: AdapterId,
+): Record<string, unknown> {
+  const result = structuredClone(config);
+  const provider = result[ANTIGRAVITY_PROVIDER];
+  if (provider === undefined) return result;
+  const providerConfig = object(provider, 'Antigravity hook provider');
+  if (providerConfig.SessionStart === undefined) return result;
+  const remaining = antigravityHandlers(providerConfig.SessionStart).filter(
+    (handler) => !(handler.type === 'command' && handler.command === hookCommand(id)),
+  );
+  const nextProvider: Record<string, unknown> = {};
+  for (const [event, handlers] of Object.entries(providerConfig)) {
+    if (event !== 'SessionStart') nextProvider[event] = handlers;
+  }
+  if (remaining.length > 0) nextProvider.SessionStart = remaining;
+  if (Object.keys(nextProvider).length === 0) delete result[ANTIGRAVITY_PROVIDER];
+  else result[ANTIGRAVITY_PROVIDER] = nextProvider;
+  return result;
+}
+
+export function mergeAntigravityHook(
+  config: Record<string, unknown>,
+  id: AdapterId,
+  install = true,
+): Record<string, unknown> {
+  if (install && config.disableAllHooks === true) {
+    throw new MemuxError('HOOKS_DISABLED', 'Enable host hooks before installing the memux hook.');
+  }
+  const result = removeAntigravityHook(config, id);
+  if (!install) return result;
+  const provider =
+    result[ANTIGRAVITY_PROVIDER] === undefined
+      ? {}
+      : object(result[ANTIGRAVITY_PROVIDER], 'Antigravity hook provider');
+  const current = provider.SessionStart === undefined ? [] : antigravityHandlers(provider.SessionStart);
+  provider.SessionStart = [...current, { type: 'command', command: hookCommand(id), timeout: 10 }];
+  result[ANTIGRAVITY_PROVIDER] = provider;
+  return result;
+}
+
+export function hasAntigravityHook(config: Record<string, unknown>, id: AdapterId): boolean {
+  const provider = config[ANTIGRAVITY_PROVIDER];
+  if (config.disableAllHooks === true || provider === undefined) return false;
+  const providerConfig = object(provider, 'Antigravity hook provider');
+  if (providerConfig.SessionStart === undefined) return false;
+  return antigravityHandlers(providerConfig.SessionStart).some(
+    (handler) => handler.type === 'command' && handler.command === hookCommand(id),
+  );
+}

@@ -12,7 +12,7 @@ import {
   planEntry,
   planFile,
 } from './shared/files.js';
-import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
+import { hasAntigravityHook, mergeAntigravityHook } from './shared/json-hook-helper.js';
 
 export class AntigravityAdapter implements CliAdapter {
   readonly id = 'antigravity';
@@ -38,7 +38,7 @@ export class AntigravityAdapter implements CliAdapter {
     const path = join(this.paths.antigravity, 'config', 'hooks.json');
     await assertOwnedPath(path, this.paths.antigravity);
     const hooks = object((await readJson(path)) ?? {}, path);
-    const merged = mergeSessionStartHook(hooks, this.id, options.installHooks);
+    const merged = mergeAntigravityHook(hooks, this.id, options.installHooks);
     const changes = await planEntry(await this.entryFile(), this.paths.antigravity);
     if (JSON.stringify(hooks) !== JSON.stringify(merged)) {
       changes.push(...(await planFile(path, jsonText(merged, await readText(path)), this.paths.antigravity)));
@@ -50,7 +50,7 @@ export class AntigravityAdapter implements CliAdapter {
     const issues = await entryHealth(await this.entryFile());
     const path = join(this.paths.antigravity, 'config', 'hooks.json');
     const hooks = object((await readJson(path)) ?? {}, path);
-    if (options.installHooks && !hasSessionStartHook(hooks, this.id)) {
+    if (options.installHooks && !hasAntigravityHook(hooks, this.id)) {
       issues.push(issue('MEMUX_E005', 'Antigravity SessionStart hook is missing or disabled.'));
     }
     return issues;
