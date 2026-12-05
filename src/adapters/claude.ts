@@ -1,5 +1,5 @@
-import { lstat, readlink } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { lstat, open, readdir, readlink } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pathExists, readJson, readText } from '../core/config-file.js';
 import type { MemuxPaths } from '../core/paths.js';
 import { resolveProject } from '../core/project-id.js';
@@ -17,6 +17,28 @@ import {
   scanMemories,
 } from './shared/files.js';
 import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
+
+// 会话记录的首屏包含真实 cwd，用它还原编码目录对应的项目路径。
+async function transcriptProject(directory: string): Promise<string | undefined> {
+  const names = (await readdir(directory)).filter((name) => name.endsWith('.jsonl')).sort();
+  for (const name of names.slice(0, 3)) {
+    const handle = await open(join(directory, name), 'r');
+    try {
+      const buffer = Buffer.alloc(131072);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const text = buffer.subarray(0, bytesRead).toString('utf8');
+      const complete = text.slice(0, text.lastIndexOf('\n') + 1);
+      for (const line of complete.split('\n')) {
+        if (!line.includes('"cwd"')) continue;
+        const entry = JSON.parse(line) as { cwd?: unknown };
+        if (typeof entry.cwd === 'string' && isAbsolute(entry.cwd)) return entry.cwd;
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+  return undefined;
+}
 
 export class ClaudeAdapter implements CliAdapter {
   readonly id = 'claude';
@@ -100,12 +122,13 @@ export class ClaudeAdapter implements CliAdapter {
 
   async scanNativeMemories(): Promise<NativeMemoryItem[]> {
     const directories = await childDirectories(join(this.paths.claude, 'projects'));
+    const hints = await Promise.all(directories.map(transcriptProject));
     return scanMemories(
       this.id,
-      directories.map((directory) => ({
+      directories.map((directory, index) => ({
         path: join(directory, 'memory'),
         scope: 'project',
-        projectHint: basename(directory),
+        projectHint: hints[index],
       })),
     );
   }

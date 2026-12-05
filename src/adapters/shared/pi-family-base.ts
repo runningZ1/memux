@@ -1,5 +1,5 @@
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathExists, readText } from '../../core/config-file.js';
 import { MemuxError } from '../../core/output.js';
 import { isManagedExtension, renderPiExtension } from '../../templates/pi-extension.js';
@@ -12,13 +12,23 @@ import type {
 } from '../../types/adapter.js';
 import {
   assertOwnedPath,
+  childDirectories,
   entryHealth,
   isInstalled,
+  isNativeMemoryFile,
   issue,
   planEntry,
   planFile,
   scanMemories,
 } from './files.js';
+
+// OMP 以 `--<drive>--<segments>--` 形式编码项目目录，仅接受能还原到真实路径的名称。
+function decodeMemoriesProject(name: string): string | undefined {
+  const trimmed = name.replace(/^-+|-+$/g, '');
+  const match = /^([a-zA-Z])--(.+)$/.exec(trimmed);
+  if (!match?.[1] || !match[2]) return undefined;
+  return `${match[1].toUpperCase()}:\\${match[2].replaceAll('-', '\\')}`;
+}
 
 export abstract class PiFamilyBase implements CliAdapter {
   abstract readonly id: 'pi' | 'omp';
@@ -32,7 +42,7 @@ export abstract class PiFamilyBase implements CliAdapter {
       installed: await isInstalled(this.id, this.configDir),
       configDir: this.configDir,
       entryFile: join(this.agentDir, 'AGENTS.md'),
-      nativeMemoryPaths: [join(this.agentDir, 'memory')],
+      nativeMemoryPaths: [join(this.agentDir, 'memory'), join(this.agentDir, 'memories')],
     };
   }
 
@@ -76,6 +86,26 @@ export abstract class PiFamilyBase implements CliAdapter {
   }
 
   async scanNativeMemories(): Promise<NativeMemoryItem[]> {
-    return scanMemories(this.id, [{ path: join(this.agentDir, 'memory'), scope: 'global' }]);
+    const items = await scanMemories(this.id, [{ path: join(this.agentDir, 'memory'), scope: 'global' }]);
+    const memories = join(this.agentDir, 'memories');
+    items.push(
+      ...(await scanMemories(
+        this.id,
+        [{ path: memories, scope: 'global' }],
+        (relativePath) => !relativePath.includes('/') && isNativeMemoryFile(relativePath),
+      )),
+    );
+    for (const directory of await childDirectories(memories)) {
+      const decoded = decodeMemoriesProject(basename(directory));
+      const projectHint = decoded && (await pathExists(decoded)) ? decoded : undefined;
+      items.push(
+        ...(await scanMemories(
+          this.id,
+          [{ path: directory, scope: 'project', projectHint }],
+          isNativeMemoryFile,
+        )),
+      );
+    }
+    return items;
   }
 }

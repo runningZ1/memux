@@ -70,6 +70,16 @@ describe('adapter planning and filesystem boundaries', () => {
     expect(await claude.plan({ ...options, installHooks: false })).toEqual([]);
   });
 
+  it('disables the Codex memories feature when the host enables it', async () => {
+    const { paths, adapters, options } = await workspace();
+    await writeAtomic(join(paths.codex, 'config.toml'), '[features]\nmemories = true\n');
+    const codex = adapters.find((adapter) => adapter.id === 'codex');
+    if (!codex) throw new Error('Missing Codex adapter.');
+    await commit(await codex.plan(options));
+    const config = await readToml(join(paths.codex, 'config.toml'));
+    expect(config?.features).toMatchObject({ memories: false });
+  });
+
   it('generates real TOML and YAML documents accepted by their parsers', async () => {
     const { paths, adapters, options } = await workspace();
     for (const adapter of adapters) await commit(await adapter.plan(options));

@@ -43,6 +43,51 @@ it('previews native Markdown without writes, imports it, then deduplicates exact
   expect((await memoryStats(paths, cwd)).global.topics).toBe(1);
 });
 
+it('resolves Claude project memory from session cwd without an explicit scope', async () => {
+  const { paths, cwd } = await setup();
+  const encoded = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  const projectDirectory = join(paths.claude, 'projects', encoded);
+  await writeAtomic(join(projectDirectory, 'memory', 'MEMORY.md'), '# Profile\n\nUse pnpm.\n');
+  await writeAtomic(join(projectDirectory, 'session.jsonl'), `${JSON.stringify({ type: 'user', cwd })}\n`);
+  const imported = await importMemories(paths, cwd, ['claude']);
+  expect(imported.imported).toBe(1);
+  expect(imported.warnings).toEqual([]);
+  expect((await memoryStats(paths, cwd)).project.topics).toBe(1);
+  expect((await memoryStats(paths, cwd)).global.topics).toBe(0);
+});
+
+it('imports OMP memories and rollout summaries while skipping skills', async () => {
+  const { paths, cwd } = await setup();
+  const projectMemory = join(paths.omp, 'agent', 'memories', '--unmapped-project--');
+  await writeAtomic(join(projectMemory, 'MEMORY.md'), '# Notes\n\nShip on Fridays.\n');
+  await writeAtomic(
+    join(projectMemory, 'rollout_summaries', 'session.md'),
+    '# Summary\n\nReviewed the release flow.\n',
+  );
+  await writeAtomic(join(projectMemory, 'skills', 'deploy', 'SKILL.md'), '# Skill\n\nDeploy.\n');
+  const preview = await importMemories(paths, cwd, ['omp'], { dryRun: true, scope: 'project' });
+  expect(preview.items).toHaveLength(2);
+  expect((await importMemories(paths, cwd, ['omp'])).warnings).toHaveLength(2);
+  const imported = await importMemories(paths, cwd, ['omp'], { scope: 'project' });
+  expect(imported.imported).toBe(2);
+  expect((await memoryStats(paths, cwd)).project.topics).toBe(2);
+});
+
+it('limits Codex imports to memory files and rollout summaries', async () => {
+  const { paths, cwd } = await setup();
+  await writeAtomic(join(paths.codex, 'memories', 'MEMORY.md'), '# Memory\n\nUse TOML.\n');
+  await writeAtomic(
+    join(paths.codex, 'memories', 'rollout_summaries', 'session.md'),
+    '# Summary\n\nChose atomic writes.\n',
+  );
+  await writeAtomic(join(paths.codex, 'memories', 'skills', 'deploy', 'SKILL.md'), '# Skill\n\nDeploy.\n');
+  await writeAtomic(join(paths.codex, 'memories', 'task_plan.md'), '# Scratch\n\nTemporary plan.\n');
+  const preview = await importMemories(paths, cwd, ['codex'], { dryRun: true, scope: 'global' });
+  expect(preview.items).toHaveLength(2);
+  const imported = await importMemories(paths, cwd, ['codex'], { scope: 'global' });
+  expect(imported.imported).toBe(2);
+});
+
 it('requires an explicit destination for unresolved native project memory', async () => {
   const { paths, cwd } = await setup();
   await writeAtomic(

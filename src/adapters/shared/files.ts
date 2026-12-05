@@ -80,6 +80,7 @@ export interface MemoryLocation {
 export async function scanMemories(
   sourceCli: AdapterId,
   locations: MemoryLocation[],
+  accept: (relativePath: string) => boolean = () => true,
 ): Promise<NativeMemoryItem[]> {
   const items: NativeMemoryItem[] = [];
   const visited = new Set<string>();
@@ -94,6 +95,8 @@ export async function scanMemories(
     if (info.isDirectory()) {
       for (const name of (await readdir(path)).sort()) await visit(join(path, name), location);
     } else if (info.isFile() && /\.md$/i.test(path)) {
+      const relativePath = relative(location.path, path).replaceAll('\\', '/');
+      if (!accept(relativePath)) return;
       items.push({
         sourceCli,
         scope: location.scope,
@@ -106,6 +109,17 @@ export async function scanMemories(
   }
   for (const location of locations) await visit(location.path, location);
   return items;
+}
+
+export const NATIVE_MEMORY_FILES = new Set([
+  'MEMORY.md',
+  'memory_summary.md',
+  'raw_memories.md',
+  'learned.md',
+]);
+
+export function isNativeMemoryFile(relativePath: string): boolean {
+  return NATIVE_MEMORY_FILES.has(relativePath) || relativePath.startsWith('rollout_summaries/');
 }
 
 export async function childDirectories(path: string): Promise<string[]> {

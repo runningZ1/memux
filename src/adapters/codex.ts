@@ -8,6 +8,7 @@ import {
   assertOwnedPath,
   entryHealth,
   isInstalled,
+  isNativeMemoryFile,
   issue,
   jsonText,
   object,
@@ -62,6 +63,10 @@ export class CodexAdapter implements CliAdapter {
         use_memories: false,
         disable_on_external_context: true,
       } as TOML.JsonMap;
+      if (features.memories === true) {
+        features.memories = false;
+        config.features = features as TOML.JsonMap;
+      }
     }
     const changes: Change[] = await planEntry(join(this.paths.codex, 'AGENTS.md'), this.paths.codex);
     if (inline) {
@@ -101,14 +106,14 @@ export class CodexAdapter implements CliAdapter {
       );
     }
     const memories = config.memories === undefined ? {} : object(config.memories, 'Codex memories');
+    const features = config.features === undefined ? {} : object(config.features, 'Codex features');
     if (
       options.suppressNativeMemory &&
-      (memories.generate_memories !== false || memories.use_memories !== false)
+      (memories.generate_memories !== false || memories.use_memories !== false || features.memories === true)
     ) {
       issues.push(issue('MEMUX_E004', 'Codex native memory generation or use is enabled.'));
     }
     const source = inline ? { hooks: config.hooks } : external;
-    const features = config.features === undefined ? {} : object(config.features, 'Codex features');
     if (options.installHooks && (!hasSessionStartHook(source, this.id) || features.hooks === false)) {
       issues.push(issue('MEMUX_E005', 'Codex SessionStart hook is missing or disabled.'));
     }
@@ -123,6 +128,10 @@ export class CodexAdapter implements CliAdapter {
   }
 
   async scanNativeMemories(): Promise<NativeMemoryItem[]> {
-    return scanMemories(this.id, [{ path: join(this.paths.codex, 'memories'), scope: 'global' }]);
+    return scanMemories(
+      this.id,
+      [{ path: join(this.paths.codex, 'memories'), scope: 'global' }],
+      isNativeMemoryFile,
+    );
   }
 }
