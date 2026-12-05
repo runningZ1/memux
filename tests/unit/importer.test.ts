@@ -102,3 +102,75 @@ it('requires an explicit destination for unresolved native project memory', asyn
   expect((await memoryStats(paths, cwd)).project.topics).toBe(1);
   expect((await memoryStats(paths, cwd)).global.topics).toBe(0);
 });
+
+it('imports Codex memories_v2 entries and excludes skills and workspace diffs', async () => {
+  const { paths, cwd } = await setup();
+  const root = join(paths.codex, 'memories_v2');
+  const accepted = [
+    'memory_summary.md',
+    'rollout_summaries/session.md',
+    'extensions/ad_hoc/instructions.md',
+    'extensions/ad_hoc/notes/note.md',
+    'extensions/external_agent_import/resources/project/file.md',
+    'daily-journal/2026-12-04.md',
+  ];
+  for (const name of accepted) await writeAtomic(join(root, name), `# ${name}\n\nunique ${name}\n`);
+  await writeAtomic(join(root, 'skills/deploy/SKILL.md'), '# Skill\n\nDeploy.\n');
+  await writeAtomic(join(root, 'phase2_workspace_diff.md'), '# Diff\n\nWorkspace.\n');
+  await writeAtomic(join(root, '.codex-baseline/state.md'), '# Baseline\n\nState.\n');
+  const preview = await importMemories(paths, cwd, ['codex'], { dryRun: true, scope: 'global' });
+  expect(preview.items).toHaveLength(accepted.length);
+  expect(preview.items.every((item) => item.status === 'planned')).toBe(true);
+  const imported = await importMemories(paths, cwd, ['codex'], { scope: 'global' });
+  expect(imported.imported).toBe(accepted.length);
+  expect(imported.warnings).toEqual([]);
+});
+
+it('imports Gemini project memory mapped through projects.json without skills', async () => {
+  const { paths, cwd } = await setup();
+  await writeAtomic(
+    join(paths.antigravity, 'projects.json'),
+    `${JSON.stringify({ projects: { [cwd]: 'alpha' } }, null, 2)}\n`,
+  );
+  await writeAtomic(
+    join(paths.antigravity, 'tmp', 'alpha', 'memory', 'MEMORY.md'),
+    '# Profile\n\nUse pnpm.\n',
+  );
+  await writeAtomic(join(paths.antigravity, 'tmp', 'alpha', 'memory', 'skills', 'deploy.md'), '# Skill\n');
+  const imported = await importMemories(paths, cwd, ['antigravity']);
+  expect(imported.imported).toBe(1);
+  expect(imported.warnings).toEqual([]);
+  expect((await memoryStats(paths, cwd)).project.topics).toBe(1);
+});
+
+it('resolves hyphenated OMP and Pi project paths from session records', async () => {
+  const { paths, cwd } = await setup();
+  const project = join(cwd, 'grade7-learning-web');
+  await mkdir(project);
+  const segments = project.split(/[\\/]/);
+  const drive = segments[0]?.[0] ?? 'C';
+  const encoded = `--${drive}--${segments.slice(1).join('-')}--`;
+  for (const [index, agentDir] of [join(paths.omp, 'agent'), paths.pi].entries()) {
+    await writeAtomic(
+      join(agentDir, 'memories', encoded.toLowerCase(), 'MEMORY.md'),
+      `# Notes\n\n错题本项目 ${index}。\n`,
+    );
+    await writeAtomic(
+      join(agentDir, 'sessions', encoded, 'session.jsonl'),
+      `${JSON.stringify({
+        type: 'session',
+        version: 3,
+        id: 'session-1',
+        timestamp: '2026-12-04T00:00:00.000Z',
+        cwd: project,
+      })}\n`,
+    );
+  }
+  const omp = await importMemories(paths, cwd, ['omp']);
+  expect(omp.imported).toBe(1);
+  expect(omp.warnings).toEqual([]);
+  const pi = await importMemories(paths, cwd, ['pi']);
+  expect(pi.imported).toBe(1);
+  expect(pi.warnings).toEqual([]);
+  expect((await memoryStats(paths, project)).project.topics).toBe(2);
+});

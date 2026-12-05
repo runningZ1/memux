@@ -29,6 +29,7 @@ async function sandbox(): Promise<MemuxPaths> {
     home: join(base, '.memux'),
     userHome: base,
     claude: join(base, '.claude'),
+    claudeManaged: join(base, 'managed'),
     codex: join(base, '.codex'),
     antigravity: join(base, '.gemini'),
     pi: join(base, '.pi/agent'),
@@ -302,5 +303,46 @@ describe('transactional backup engine on the local filesystem', () => {
     expect(await activeBackupIds(paths)).toEqual(['codex']);
     await restoreBackups(paths, ['codex']);
     expect(await readFile(codex)).toEqual(changedByUser);
+  });
+
+  it('backs up project instruction files and restores them with project-only eject', async () => {
+    const paths = await sandbox();
+    const project = join(paths.userHome, 'project');
+    const projectFile = join(project, 'CLAUDE.md');
+    const hostFile = join(paths.claude, 'CLAUDE.md');
+    await writeAtomic(projectFile, original);
+    await writeAtomic(hostFile, original);
+    await applyBackupPlans(paths, [
+      {
+        cli: 'claude',
+        projectRoot: project,
+        changes: [
+          { kind: 'file', path: projectFile, content: replacement },
+          { kind: 'file', path: hostFile, content: replacement },
+        ],
+      },
+    ]);
+    const { manifest } = await currentManifest(paths);
+    expect(manifest.files.find((record) => record.originalPath === projectFile)?.projectRoot).toBe(project);
+    await restoreBackups(paths, ['claude'], { projectOnly: true });
+    expect(await readFile(projectFile)).toEqual(original);
+    expect(await readFile(hostFile)).toEqual(replacement);
+    await restoreBackups(paths, ['claude']);
+    expect(await readFile(hostFile)).toEqual(original);
+    expect(await activeBackupIds(paths)).toEqual([]);
+  });
+
+  it('rejects project paths outside the approved instruction files', async () => {
+    const paths = await sandbox();
+    const project = join(paths.userHome, 'project');
+    await expect(
+      applyBackupPlans(paths, [
+        {
+          cli: 'claude',
+          projectRoot: project,
+          changes: [{ kind: 'file', path: join(project, 'src/index.ts'), content: original }],
+        },
+      ]),
+    ).rejects.toMatchObject({ code: 'BACKUP_UNSAFE' });
   });
 });

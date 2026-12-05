@@ -19,8 +19,10 @@ import {
   issue,
   planEntry,
   planFile,
+  planProjectEntry,
   scanMemories,
 } from './files.js';
+import { sessionProject } from './pi-family-sessions.js';
 
 // OMP 以 `--<drive>--<segments>--` 形式编码项目目录，仅接受能还原到真实路径的名称。
 function decodeMemoriesProject(name: string): string | undefined {
@@ -54,6 +56,9 @@ export abstract class PiFamilyBase implements CliAdapter {
       throw new MemuxError('EXTENSION_CONFLICT', `User-owned extension at ${extension}.`);
     }
     const changes = await planEntry(join(this.agentDir, 'AGENTS.md'), this.configDir);
+    if (options.manageProjectFiles && options.projectRoot) {
+      changes.push(...(await planProjectEntry(join(options.projectRoot, 'AGENTS.md'), options.projectRoot)));
+    }
     if (options.installHooks)
       changes.push(...(await planFile(extension, renderPiExtension(this.id), this.configDir)));
     else if (original !== undefined) changes.push({ kind: 'remove', path: extension });
@@ -97,7 +102,9 @@ export abstract class PiFamilyBase implements CliAdapter {
     );
     for (const directory of await childDirectories(memories)) {
       const decoded = decodeMemoriesProject(basename(directory));
-      const projectHint = decoded && (await pathExists(decoded)) ? decoded : undefined;
+      const projectHint =
+        (decoded && (await pathExists(decoded)) ? decoded : undefined) ??
+        (await sessionProject(join(this.agentDir, 'sessions'), basename(directory)));
       items.push(
         ...(await scanMemories(
           this.id,

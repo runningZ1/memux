@@ -2,9 +2,15 @@ import type { MemuxPaths } from '../core/paths.js';
 import { readContext } from '../core/store.js';
 import { adapterId, readStdin } from './shared.js';
 
-export async function hook(paths: MemuxPaths, event: string, cli: string): Promise<void> {
+export async function hook(
+  paths: MemuxPaths,
+  event: string,
+  cli: string,
+  host = 'antigravity',
+): Promise<void> {
   try {
     const id = adapterId(cli);
+    if (!['antigravity', 'gemini'].includes(host)) throw new Error(`Unknown host "${host}".`);
     if (event !== 'session-start') throw new Error(`Unsupported hook event "${event}".`);
     const input = process.stdin.isTTY ? '' : await readStdin();
     const payload: unknown = input.trim() ? JSON.parse(input) : {};
@@ -18,7 +24,7 @@ export async function hook(paths: MemuxPaths, event: string, cli: string): Promi
     let output: object = {};
     if (text) {
       output =
-        id === 'antigravity'
+        id === 'antigravity' && host !== 'gemini'
           ? { systemMessage: text }
           : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
     }

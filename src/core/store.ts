@@ -33,6 +33,7 @@ import { protectText } from './redactor.js';
 
 const TOPIC_FILE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
 const EMPTY_INDEX = '# Memory\n\n## Entries\n';
+export type StoredConfig = Omit<MemuxConfig, 'version'> & { version: number };
 
 export interface MemoryFile {
   scope: MemoryScope;
@@ -48,13 +49,15 @@ function invalidConfig(): never {
   throw new MemuxError('MEMUX_E001', 'Invalid or missing memux configuration. Run memux init.');
 }
 
-function validateConfig(config: MemuxConfig): MemuxConfig {
-  if (!config || config.version !== 1 || !config.limits || !config.adapters || !config.redaction) {
+function validateConfig(config: StoredConfig): MemuxConfig {
+  if (!config || config.version !== 2 || !config.limits || !config.adapters || !config.redaction) {
     invalidConfig();
   }
-  const { indexSoftLines, indexHardLines, hookMaxChars } = config.limits;
+  const { indexSoftLines, indexHardLines, hookMaxChars, hookMaxLines } = config.limits;
   if (
-    ![indexSoftLines, indexHardLines, hookMaxChars].every((n) => Number.isSafeInteger(n) && n > 0) ||
+    ![indexSoftLines, indexHardLines, hookMaxChars, hookMaxLines].every(
+      (n) => Number.isSafeInteger(n) && n > 0,
+    ) ||
     indexHardLines < indexSoftLines
   ) {
     invalidConfig();
@@ -66,7 +69,7 @@ function validateConfig(config: MemuxConfig): MemuxConfig {
     const adapter = config.adapters[id];
     if (
       !adapter ||
-      [adapter.enabled, adapter.installHooks, adapter.suppressNativeMemory].some(
+      [adapter.enabled, adapter.installHooks, adapter.suppressNativeMemory, adapter.manageProjectFiles].some(
         (value) => typeof value !== 'boolean',
       ) ||
       (adapter.symlinkNativeDir !== undefined && typeof adapter.symlinkNativeDir !== 'boolean')
@@ -74,21 +77,35 @@ function validateConfig(config: MemuxConfig): MemuxConfig {
       invalidConfig();
     }
   }
-  return config;
+  return config as MemuxConfig;
+}
+
+function migrateConfig(config: StoredConfig): MemuxConfig {
+  const limits = { ...config.limits, hookMaxLines: config.limits.hookMaxLines ?? 200 };
+  const adapters = Object.fromEntries(
+    ADAPTER_IDS.map((id) => {
+      const adapter = config.adapters[id] ?? {};
+      return [id, { ...adapter, manageProjectFiles: adapter.manageProjectFiles ?? false }];
+    }),
+  ) as MemuxConfig['adapters'];
+  return { ...config, version: 2, limits, adapters };
 }
 
 export async function loadConfig(paths: MemuxPaths): Promise<MemuxConfig> {
-  const config = await readJson<MemuxConfig>(join(paths.home, 'config.json'));
-  if (config === undefined) invalidConfig();
+  const config = await readJson<StoredConfig>(join(paths.home, 'config.json'));
+  if (config === undefined || config.version !== 2) invalidConfig();
   return validateConfig(config);
 }
 
 function defaultConfig(): MemuxConfig {
   return {
-    version: 1,
-    limits: { indexSoftLines: 150, indexHardLines: 200, hookMaxChars: 6000 },
+    version: 2,
+    limits: { indexSoftLines: 150, indexHardLines: 200, hookMaxChars: 6000, hookMaxLines: 200 },
     adapters: Object.fromEntries(
-      ADAPTER_IDS.map((id) => [id, { enabled: false, installHooks: true, suppressNativeMemory: true }]),
+      ADAPTER_IDS.map((id) => [
+        id,
+        { enabled: false, installHooks: true, suppressNativeMemory: true, manageProjectFiles: false },
+      ]),
     ) as MemuxConfig['adapters'],
     redaction: { enabled: true, mode: 'block' },
   };
@@ -96,8 +113,13 @@ function defaultConfig(): MemuxConfig {
 
 async function initUnlocked(paths: MemuxPaths): Promise<MemuxConfig> {
   const configPath = join(paths.home, 'config.json');
-  const existing = await readJson<MemuxConfig>(configPath);
-  const config = existing === undefined ? defaultConfig() : validateConfig(existing);
+  const existing = await readJson<StoredConfig>(configPath);
+  const config =
+    existing === undefined
+      ? defaultConfig()
+      : existing.version === 1
+        ? migrateConfig(existing)
+        : validateConfig(existing);
   const registryPath = join(paths.home, 'registry.json');
   const registry = await readJson<MemuxRegistry>(registryPath);
   if (
@@ -113,7 +135,7 @@ async function initUnlocked(paths: MemuxPaths): Promise<MemuxConfig> {
   for (const directory of ['global/topics', 'projects', 'skills/memux', 'backups']) {
     await mkdir(join(paths.home, directory), { recursive: true });
   }
-  if (existing === undefined) await writeJson(configPath, config);
+  if (existing === undefined || existing.version === 1) await writeJson(configPath, config);
   if (registry === undefined) await writeJson(registryPath, { version: 1, projects: {} });
   if ((await readText(join(paths.home, 'global/MEMORY.md'))) === undefined) {
     await writeAtomic(join(paths.home, 'global/MEMORY.md'), EMPTY_INDEX);
@@ -234,18 +256,25 @@ export function lineCount(text: string): number {
   return text === '' ? 0 : text.replace(/\r?\n$/, '').split(/\r?\n/).length;
 }
 
-function indexWarnings(lines: number, config: MemuxConfig): string[] {
+const CLAUDE_INDEX_BYTE_LIMIT = 25000;
+
+function indexWarnings(lines: number, bytes: number, config: MemuxConfig): string[] {
+  const warnings: string[] = [];
   if (lines > config.limits.indexHardLines) {
-    return [
+    warnings.push(
       `MEMORY.md has ${lines} lines, exceeding hard limit ${config.limits.indexHardLines}. Summarize the index or run memux prune.`,
-    ];
-  }
-  if (lines > config.limits.indexSoftLines) {
-    return [
+    );
+  } else if (lines > config.limits.indexSoftLines) {
+    warnings.push(
       `MEMORY.md has ${lines} lines, exceeding soft limit ${config.limits.indexSoftLines}. Summarize the index or run memux prune.`,
-    ];
+    );
   }
-  return [];
+  if (bytes > CLAUDE_INDEX_BYTE_LIMIT) {
+    warnings.push(
+      `MEMORY.md has ${bytes} bytes, exceeding the ${CLAUDE_INDEX_BYTE_LIMIT}-byte Claude Code index limit. Claude Code loads only the first ${CLAUDE_INDEX_BYTE_LIMIT} bytes.`,
+    );
+  }
+  return warnings;
 }
 
 function normalize(value: string): string {
@@ -282,7 +311,7 @@ export async function saveMemory(
   }
   return withLock(paths.home, async () => {
     // 在任何记忆和注册表写入之前完成敏感内容检查。
-    const existingConfig = await readJson<MemuxConfig>(join(paths.home, 'config.json'));
+    const existingConfig = await readJson<StoredConfig>(join(paths.home, 'config.json'));
     const config = existingConfig === undefined ? defaultConfig() : validateConfig(existingConfig);
     const mode = input.redact ? 'redact' : config.redaction.mode;
     const protect = (text: string) =>
@@ -362,7 +391,7 @@ export async function saveMemory(
       indexPath,
       indexLines,
       redacted: [safeSummary, safeContent, ...safeTags].some((value) => value.redacted),
-      warnings: indexWarnings(indexLines, config),
+      warnings: indexWarnings(indexLines, Buffer.byteLength(indexText), config),
     };
   });
 }
@@ -415,6 +444,7 @@ export async function readContext(
 ): Promise<ContextResult> {
   const config = existsSync(join(paths.home, 'config.json')) ? await loadConfig(paths) : defaultConfig();
   let budget = positiveInteger(options.maxChars ?? config.limits.hookMaxChars, 'maxChars');
+  const maxLines = positiveInteger(options.maxLines ?? config.limits.hookMaxLines, 'maxLines');
   // 以每个 UTF-8 字节计一个 token 提供保守上限，无需绑定具体模型。
   if (options.maxTokens !== undefined) positiveInteger(options.maxTokens, 'maxTokens');
   const sections: string[] = [];
@@ -432,11 +462,20 @@ export async function readContext(
     const heading = selected === 'global' ? 'Global Memory' : `Project Memory (${projectId})`;
     sections.push(`# [memux] ${heading}\n${body}`);
   }
-  const fullText = sections.join('\n\n');
-  budget = Math.min(budget, fullText.length);
+  let content = sections.join('\n\n');
+  let truncated = false;
+  // 宿主先按行数限制注入内容，被截断时预留最后一行放标记。
+  if (lineCount(content) > maxLines) {
+    content = content
+      .split(/\r?\n/)
+      .slice(0, Math.max(0, maxLines - 1))
+      .join('\n');
+    truncated = true;
+  }
+  budget = Math.min(budget, content.length);
   let text = '';
   let bytes = 0;
-  for (const character of fullText) {
+  for (const character of content) {
     const nextBytes = bytes + Buffer.byteLength(character);
     if (
       text.length + character.length > budget ||
@@ -446,12 +485,13 @@ export async function readContext(
     text += character;
     bytes = nextBytes;
   }
-  const truncated = text.length < fullText.length;
+  if (text.length < content.length) truncated = true;
   if (truncated) {
     const marker = '\n[memux: truncated]';
     const fits = (value: string) =>
       value.length <= budget &&
-      (options.maxTokens === undefined || Buffer.byteLength(value) <= options.maxTokens);
+      (options.maxTokens === undefined || Buffer.byteLength(value) <= options.maxTokens) &&
+      lineCount(value) <= maxLines;
     if (fits(marker)) {
       const characters = Array.from(text);
       while (!fits(characters.join('') + marker)) characters.pop();
@@ -527,7 +567,8 @@ export async function indexIssues(paths: MemuxPaths): Promise<IndexIssue[]> {
   const issues: IndexIssue[] = [];
   for (const path of indexPaths) {
     const raw = await readText(path);
-    for (const message of indexWarnings(lineCount(raw ?? ''), config)) {
+    const text = raw ?? '';
+    for (const message of indexWarnings(lineCount(text), Buffer.byteLength(text), config)) {
       issues.push({ code: 'MEMUX_W001', severity: 'warn', path, message });
     }
   }

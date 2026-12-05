@@ -1,6 +1,6 @@
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { getPaths } from '../../src/core/paths.js';
+import { claudeManagedDirectory, getPaths } from '../../src/core/paths.js';
 
 it('respects all user and upstream configuration directory overrides', () => {
   const home = resolve('.work/path-check/home');
@@ -29,4 +29,12 @@ it('expands a home-relative memory directory and rejects ambiguous relative over
     resolve(home, '.memux'),
   );
   expect(() => getPaths({ HOME: home, USERPROFILE: home, CODEX_HOME: 'relative' })).toThrow('absolute');
+});
+
+it('selects the managed Claude policy directory per platform', () => {
+  expect(claudeManagedDirectory('win32', { ProgramFiles: 'C:\\Program Files' })).toBe(
+    join('C:\\Program Files', 'ClaudeCode'),
+  );
+  expect(claudeManagedDirectory('darwin')).toBe('/Library/Application Support/ClaudeCode');
+  expect(claudeManagedDirectory('linux')).toBe('/etc/claude-code');
 });

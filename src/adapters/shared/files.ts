@@ -42,6 +42,12 @@ export async function planEntry(path: string, configDir: string): Promise<Change
   return planFile(path, injectTop(text, PROTOCOL_BLOCK), configDir);
 }
 
+export async function planProjectEntry(path: string, projectRoot: string): Promise<Change[]> {
+  await assertOwnedPath(path, projectRoot);
+  const text = (await readText(path)) ?? '';
+  return planFile(path, injectTop(text, PROTOCOL_BLOCK), projectRoot);
+}
+
 export async function entryHealth(path: string): Promise<HealthIssue[]> {
   const text = (await readText(path)) ?? '';
   if (!hasManagedBlock(text)) return [issue('MEMUX_E002', `Missing protocol in ${path}.`)];
@@ -119,7 +125,18 @@ export const NATIVE_MEMORY_FILES = new Set([
 ]);
 
 export function isNativeMemoryFile(relativePath: string): boolean {
-  return NATIVE_MEMORY_FILES.has(relativePath) || relativePath.startsWith('rollout_summaries/');
+  const path = relativePath.replaceAll('\\', '/');
+  if (path.split('/').includes('skills')) return false;
+  if (path === 'phase2_workspace_diff.md') return false;
+  if (path.startsWith('.git/') || path.startsWith('.codex-baseline/')) return false;
+  return (
+    NATIVE_MEMORY_FILES.has(path) ||
+    path.startsWith('rollout_summaries/') ||
+    path.startsWith('daily-journal/') ||
+    /^extensions\/[^/]+\/instructions\.md$/.test(path) ||
+    /^extensions\/[^/]+\/notes\/.+\.md$/.test(path) ||
+    /^extensions\/[^/]+\/resources\/.+\.md$/.test(path)
+  );
 }
 
 export async function childDirectories(path: string): Promise<string[]> {

@@ -14,6 +14,7 @@ import {
   object,
   planEntry,
   planFile,
+  planProjectEntry,
   scanMemories,
 } from './shared/files.js';
 import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
@@ -28,7 +29,7 @@ export class CodexAdapter implements CliAdapter {
       installed: await isInstalled('codex', this.paths.codex),
       configDir: this.paths.codex,
       entryFile: join(this.paths.codex, 'AGENTS.md'),
-      nativeMemoryPaths: [join(this.paths.codex, 'memories')],
+      nativeMemoryPaths: [join(this.paths.codex, 'memories'), join(this.paths.codex, 'memories_v2')],
     };
   }
 
@@ -69,11 +70,17 @@ export class CodexAdapter implements CliAdapter {
       }
     }
     const changes: Change[] = await planEntry(join(this.paths.codex, 'AGENTS.md'), this.paths.codex);
+    if (options.manageProjectFiles && options.projectRoot) {
+      changes.push(...(await planProjectEntry(join(options.projectRoot, 'AGENTS.md'), options.projectRoot)));
+    }
     if (inline) {
-      config.hooks = mergeSessionStartHook({ hooks: config.hooks }, this.id, options.installHooks)
-        .hooks as TOML.JsonMap;
+      config.hooks = mergeSessionStartHook({ hooks: config.hooks }, this.id, options.installHooks, {
+        additionalContextLimit: 0,
+      }).hooks as TOML.JsonMap;
     } else {
-      const hooks = mergeSessionStartHook(external, this.id, options.installHooks);
+      const hooks = mergeSessionStartHook(external, this.id, options.installHooks, {
+        additionalContextLimit: 0,
+      });
       if (JSON.stringify(hooks) !== JSON.stringify(external)) {
         changes.push(
           ...(await planFile(hookPath, jsonText(hooks, await readText(hookPath)), this.paths.codex)),
@@ -113,6 +120,15 @@ export class CodexAdapter implements CliAdapter {
     ) {
       issues.push(issue('MEMUX_E004', 'Codex native memory generation or use is enabled.'));
     }
+    if (memories.dual_write === true) {
+      issues.push(
+        issue(
+          'MEMUX_W005',
+          'Codex memories.dual_write writes both v1 and v2 memory directories.',
+          'Set memories.dual_write to false.',
+        ),
+      );
+    }
     const source = inline ? { hooks: config.hooks } : external;
     if (options.installHooks && (!hasSessionStartHook(source, this.id) || features.hooks === false)) {
       issues.push(issue('MEMUX_E005', 'Codex SessionStart hook is missing or disabled.'));
@@ -130,7 +146,10 @@ export class CodexAdapter implements CliAdapter {
   async scanNativeMemories(): Promise<NativeMemoryItem[]> {
     return scanMemories(
       this.id,
-      [{ path: join(this.paths.codex, 'memories'), scope: 'global' }],
+      [
+        { path: join(this.paths.codex, 'memories'), scope: 'global' },
+        { path: join(this.paths.codex, 'memories_v2'), scope: 'global' },
+      ],
       isNativeMemoryFile,
     );
   }

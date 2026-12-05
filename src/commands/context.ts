@@ -7,6 +7,7 @@ export interface ContextCommandOptions extends CommandOptions {
   scope?: string;
   maxChars?: string;
   maxTokens?: string;
+  maxLines?: string;
 }
 
 export async function context(paths: MemuxPaths, options: ContextCommandOptions): Promise<CommandResult> {
@@ -15,6 +16,7 @@ export async function context(paths: MemuxPaths, options: ContextCommandOptions)
     brief: options.brief,
     maxChars: positiveInteger(options.maxChars),
     maxTokens: positiveInteger(options.maxTokens),
+    maxLines: positiveInteger(options.maxLines),
   });
   return { data, text: data.text };
 }

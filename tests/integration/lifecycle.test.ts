@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -65,6 +66,12 @@ it('runs five-host takeover, health, hooks, idempotence, and byte-exact eject', 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain(imported.items[0].topic);
   }
+  const gemini = sandbox.run(
+    ['hook', 'session-start', '--cli', 'antigravity', '--host', 'gemini'],
+    JSON.stringify({ cwd: sandbox.projects[0] }),
+  );
+  expect(gemini.status).toBe(0);
+  expect(JSON.parse(gemini.stdout).hookSpecificOutput.additionalContext).toContain(imported.items[0].topic);
   run(['eject', 'claude']);
   expect(await readFile(join(sandbox.home, '.claude', 'settings.json'), 'utf8')).toBe(
     originals.get(join(sandbox.home, '.claude', 'settings.json')),
@@ -82,6 +89,74 @@ it('runs five-host takeover, health, hooks, idempotence, and byte-exact eject', 
   ])
     expect(after[path]).toBeUndefined();
 }, 60000);
+
+it('manages and restores project instruction files byte-exactly', async () => {
+  await installHostDirectories(sandbox);
+  run(['init']);
+  const project = sandbox.projects[0] as string;
+  const file = join(project, 'CLAUDE.md');
+  const original = '# Project rules\n\nKeep tests real.\n';
+  const { writeAtomic } = await import('../../src/core/config-file.js');
+  await writeAtomic(file, original);
+  execFileSync('git', ['add', '-A'], { cwd: project });
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'user.email=test@example.com',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '-m',
+      'initial',
+    ],
+    { cwd: project },
+  );
+  const clean = () => execFileSync('git', ['status', '--porcelain'], { cwd: project, encoding: 'utf8' });
+  expect(clean().trim()).toBe('');
+  const preview = run(['takeover', 'claude', '--project', '--dry-run']);
+  expect(preview.impact.some((item: { path: string }) => item.path === file)).toBe(true);
+  expect(await readFile(file, 'utf8')).toBe(original);
+  run(['takeover', 'claude', '--project']);
+  expect((await readFile(file, 'utf8')).startsWith('<!-- MEMUX:START')).toBe(true);
+  run(['eject', 'claude', '--project']);
+  expect(await readFile(file, 'utf8')).toBe(original);
+  expect(clean().trim()).toBe('');
+});
+
+it('migrates a version 1 configuration and keeps takeover working', async () => {
+  await installHostDirectories(sandbox);
+  run(['init']);
+  const { writeAtomic } = await import('../../src/core/config-file.js');
+  const configPath = join(sandbox.memux, 'config.json');
+  const config = JSON.parse(await readFile(configPath, 'utf8')) as {
+    version: number;
+    limits: Record<string, number>;
+    adapters: Record<string, Record<string, unknown>>;
+  };
+  config.version = 1;
+  config.limits = Object.fromEntries(Object.entries(config.limits).filter(([key]) => key !== 'hookMaxLines'));
+  config.adapters = Object.fromEntries(
+    Object.entries(config.adapters).map(([id, adapter]) => [
+      id,
+      Object.fromEntries(Object.entries(adapter).filter(([key]) => key !== 'manageProjectFiles')),
+    ]),
+  );
+  await writeAtomic(configPath, `${JSON.stringify(config, null, 2)}\n`);
+  const taken = run(['takeover', 'claude']);
+  expect(taken.adapters).toEqual(['claude']);
+  const migrated = JSON.parse(await readFile(configPath, 'utf8')) as {
+    version: number;
+    limits: Record<string, number>;
+    adapters: Record<string, { manageProjectFiles: boolean }>;
+  };
+  expect(migrated.version).toBe(2);
+  expect(migrated.limits.hookMaxLines).toBe(200);
+  expect(migrated.adapters.claude?.manageProjectFiles).toBe(false);
+  expect(run(['doctor']).issues.filter((issue: { level: string }) => issue.level === 'error')).toEqual([]);
+}, 40000);
 
 it('rejects malformed host configuration before any host mutation', async () => {
   await installHostDirectories(sandbox);

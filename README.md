@@ -72,11 +72,11 @@ Session injection reads the indexes. Agents can use `memux search` and topic pat
 
 | Host ID | Managed instruction file | Startup integration | Native memory handling |
 | --- | --- | --- | --- |
-| `claude` | `~/.claude/CLAUDE.md` | `settings.json` SessionStart hook | Sets `autoMemoryEnabled` to `false`. Optional `--symlink` redirects the current project's native memory directory. |
-| `codex` | `~/.codex/AGENTS.md` | `hooks.json` SessionStart hook | Sets `memories.disable_on_external_context`. Reports `AGENTS.override.md` conflicts. |
-| `antigravity` | `~/.gemini/AGENTS.md`, or existing `GEMINI.md` | `config/hooks.json` SessionStart hook | Imports native history on demand. |
-| `pi` | `~/.pi/agent/AGENTS.md` | `extensions/memux.ts` | Reports conflicting memory extensions and `APPEND_SYSTEM.md`. |
-| `omp` | `~/.omp/agent/AGENTS.md` | `extensions/memux.ts` | Sets `~/.omp/agent/config.yml` `memory.backend` to `off`, preserving YAML comments. Reports conflicting extensions and `RULES.md`. |
+| `claude` | `~/.claude/CLAUDE.md` | `settings.json` SessionStart hook | Sets `autoMemoryEnabled` to `false` and replaces `CLAUDE_CODE_DISABLE_AUTO_MEMORY=0` with `1`. Reports directory overrides, `autoMemoryDirectory`, and managed policy files. Optional `--symlink` redirects the current project's native memory directory. |
+| `codex` | `~/.codex/AGENTS.md` | `hooks.json` SessionStart hook | Scans `memories/` and `memories_v2/` on import. Sets `memories.disable_on_external_context`. Warns on `memories.dual_write` and `AGENTS.override.md`. The hook sets `additionalContextLimit` to `0`. |
+| `antigravity` | `~/.gemini/AGENTS.md`, or existing `GEMINI.md` | Antigravity `config/hooks.json` and Gemini CLI `settings.json` SessionStart hooks | Scans `tmp/<project>/memory/` through `projects.json`, plus fallback context files. |
+| `pi` | `~/.pi/agent/AGENTS.md` | `extensions/memux.ts` | Reports conflicting memory extensions and `APPEND_SYSTEM.md`. Resolves encoded project directories from session records. |
+| `omp` | `~/.omp/agent/AGENTS.md` | `extensions/memux.ts` | Sets `~/.omp/agent/config.yml` `memory.backend` to `off` and `autolearn.enabled` to `false`, preserving YAML comments. Resolves encoded project directories from session records. Reports conflicting extensions and `RULES.md`. |
 
 ## Commands
 
@@ -85,15 +85,15 @@ Every command supports `--json`, `--brief`, and `--cwd`. Hook output follows the
 | Command | Behavior |
 | --- | --- |
 | `init` | Creates the store, default configuration, indexes, and shared skill. Repeated initialization preserves existing content. |
-| `takeover [cli...]` | Backs up and manages selected hosts, or all detected hosts. Supports `--dry-run`, `--no-hooks`, and `--symlink`. |
-| `eject [cli...]` | Restores selected hosts from their original snapshots. Supports `--all` and `--dry-run`. |
+| `takeover [cli...]` | Backs up and manages selected hosts, or all detected hosts. Supports `--dry-run`, `--no-hooks`, `--symlink`, and `--project`. |
+| `eject [cli...]` | Restores selected hosts from their original snapshots. Supports `--all`, `--project`, and `--dry-run`. |
 | `import [cli...]` | Imports native memory with content-hash deduplication. Supports `--dry-run`, `--scope global\|project`, and `--redact`. |
 | `doctor` | Checks initialization, managed blocks, native-memory settings, hooks, links, index limits, and conflicts. `--fix` repairs supported adapter issues. |
 | `status` | Shows the selected project ID, adapter state, and memory counts. |
-| `context` | Reads global and project indexes. Supports `--scope global\|project\|all`, `--brief`, `--max-chars`, and `--max-tokens`. |
+| `context` | Reads global and project indexes. Supports `--scope global\|project\|all`, `--brief`, `--max-chars`, `--max-tokens`, and `--max-lines`. |
 | `search <query>` | Searches Chinese and English memory text with weighted BM25 scoring. Supports `--scope` and `--limit` (default 10). |
 | `save` | Appends topic details, merges tags, and updates the index. Requires `--scope`, `--topic`, `--summary`, and exactly one of `--content` or `--stdin`. |
-| `hook <event> --cli <id>` | Handles `session-start`. Internal errors are reported to stderr and return exit code 0. |
+| `hook <event> --cli <id>` | Handles `session-start`. `--host antigravity\|gemini` selects the Antigravity or Gemini CLI output format. Internal errors are reported to stderr and return exit code 0. |
 | `open` | Prints the current project's memory directory. Use `--scope global` for global memory or `--editor` to open it with `$EDITOR`. |
 | `prune` | Lists stale or duplicate topics for review. Supports `--days` (default 90), `--scope`, and `--dry-run`. |
 
@@ -107,9 +107,9 @@ memux search "configuration" --scope project --limit 5 --json
 memux open --scope project
 ```
 
-Topic names normalize to kebab-case. Summaries are single-line text with a 200-character limit. Repeated normalized index entries for the same topic are deduplicated. Indexes warn above 150 lines and issue a stronger warning above 200 lines.
+Topic names normalize to kebab-case. Summaries are single-line text with a 200-character limit. Repeated normalized index entries for the same topic are deduplicated. Indexes warn above 150 lines, issue a stronger warning above 200 lines, and warn when the index exceeds the 25000-byte Claude Code load limit.
 
-Context output prioritizes global memory within its character budget, then includes project memory. Empty indexes produce empty text. The default injection budget is 6000 characters and can be changed in `config.json`.
+Context output prioritizes global memory within its budget, then includes project memory. Empty indexes produce empty text. The default injection budget is 6000 characters and 200 lines, and both limits can be changed in `config.json`.
 
 ### Import native history
 
@@ -119,7 +119,7 @@ memux import claude --scope project
 memux import --redact
 ```
 
-Imports scan native memory on demand, detect sensitive content, and record content hashes to avoid repeated imports. `--scope project` explicitly selects the current project. Native project memories with unresolved project locations produce warnings and are skipped until a destination is supplied.
+Imports scan native memory on demand, detect sensitive content, and record content hashes to avoid repeated imports. Codex imports cover `memories/` and `memories_v2/`, including extension notes and daily journals. Gemini imports read `projects.json`; Pi and OMP imports read session records when an encoded directory does not decode to an existing path. `--scope project` explicitly selects the current project. Native project memories with unresolved project locations produce warnings and are skipped until a destination is supplied.
 
 ### Restore original host files
 
@@ -129,6 +129,8 @@ memux eject --all
 ```
 
 Each host has an isolated snapshot containing original bytes and original file-existence records. Eject restores backed-up files, removes files created by takeover, and restores native-directory redirects. Repeated takeover retains the original snapshot. memux memory remains available under its storage directory.
+
+`memux takeover <host> --project` also places the managed protocol block in the project root instruction file. `memux eject <host> --project` restores only those project files; a plain eject restores every managed file. Project files stay byte-identical after restoration.
 
 Host configuration is parsed before mutation. Invalid host configuration stops takeover. Managed file writes use same-directory temporary files and atomic rename.
 
@@ -154,7 +156,7 @@ Errors include an `error` object with `code` and `message`. Doctor includes its 
 | `3` | Sensitive content blocked |
 | `4` | Doctor found at least one error |
 
-Claude and Codex hooks emit `hookSpecificOutput.additionalContext`. Antigravity emits `systemMessage`. Empty or failed hooks emit `{}` with exit code 0. Pi and OMP extensions load context through `before_agent_start` and keep host startup available when context loading fails.
+Claude and Codex hooks emit `hookSpecificOutput.additionalContext`. Antigravity emits `systemMessage`; the Gemini CLI hook emits `hookSpecificOutput.additionalContext`. Empty or failed hooks emit `{}` with exit code 0. Pi and OMP extensions load context through `before_agent_start` and keep host startup available when context loading fails.
 
 ## Environment variables
 

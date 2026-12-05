@@ -25,10 +25,22 @@ export class OmpAdapter extends PiFamilyBase {
     const document = (await readYaml(path)) ?? new Document({});
     if (document.contents !== null) object(document.toJS(), path);
     const changes = await super.plan(options);
-    if (options.suppressNativeMemory && document.getIn(['memory', 'backend']) !== 'off') {
-      const value = document.get('memory');
-      if (value !== undefined) object(document.toJS().memory, 'OMP memory');
-      document.setIn(['memory', 'backend'], 'off');
+    let dirty = false;
+    if (options.suppressNativeMemory) {
+      if (document.getIn(['memory', 'backend']) !== 'off') {
+        const value = document.get('memory');
+        if (value !== undefined) object(document.toJS().memory, 'OMP memory');
+        document.setIn(['memory', 'backend'], 'off');
+        dirty = true;
+      }
+      if (document.getIn(['autolearn', 'enabled']) === true) {
+        const value = document.get('autolearn');
+        if (value !== undefined) object(document.toJS().autolearn, 'OMP autolearn');
+        document.setIn(['autolearn', 'enabled'], false);
+        dirty = true;
+      }
+    }
+    if (dirty) {
       const original = (await readText(path)) ?? '';
       changes.push(
         ...(await planFile(
@@ -46,6 +58,9 @@ export class OmpAdapter extends PiFamilyBase {
     const document = await readYaml(join(this.agentDir, 'config.yml'));
     if (options.suppressNativeMemory && document?.getIn(['memory', 'backend']) !== 'off') {
       issues.push(issue('MEMUX_E004', 'OMP memory.backend must be off.'));
+    }
+    if (options.suppressNativeMemory && document?.getIn(['autolearn', 'enabled']) === true) {
+      issues.push(issue('MEMUX_E004', 'OMP autolearn.enabled must be false.'));
     }
     if (document?.get('enableExtensions') === false && options.installHooks) {
       issues.push(

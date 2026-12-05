@@ -8,6 +8,7 @@ import { type MemuxPaths, getPaths } from '../../src/core/paths.js';
 import {
   indexIssues,
   initStore,
+  lineCount,
   loadConfig,
   memoryStats,
   parseMemory,
@@ -55,7 +56,12 @@ const input = {
 describe('store', () => {
   it('initializes idempotently and preserves existing configuration and skill', async () => {
     const config = await initStore(paths);
-    expect(config.limits).toEqual({ indexSoftLines: 150, indexHardLines: 200, hookMaxChars: 6000 });
+    expect(config.limits).toEqual({
+      indexSoftLines: 150,
+      indexHardLines: 200,
+      hookMaxChars: 6000,
+      hookMaxLines: 200,
+    });
     const skill = join(paths.home, 'skills/memux/SKILL.md');
     expect(await readFile(skill, 'utf8')).toContain('name: memux');
     config.limits.hookMaxChars = 4500;
@@ -212,6 +218,26 @@ describe('store', () => {
     expect(secondEntry.paths).toHaveLength(2);
     const registry = await readJson<MemuxRegistry>(join(paths.home, 'registry.json'));
     expect(Object.keys(registry?.projects ?? {})).toHaveLength(1);
+  });
+
+  it('truncates injected context to the line limit before the character budget', async () => {
+    await initStore(paths);
+    const directory = await scopeDirectory(paths, cwd, 'global');
+    const entries = Array.from({ length: 300 }, (_, index) => `- entry ${index}`).join('\n');
+    await writeAtomic(join(directory, 'MEMORY.md'), `# Memory\n\n## Entries\n${entries}\n`);
+    const context = await readContext(paths, cwd, { maxLines: 200 });
+    expect(context.truncated).toBe(true);
+    expect(lineCount(context.text)).toBeLessThanOrEqual(200);
+    expect(context.text.endsWith('[memux: truncated]')).toBe(true);
+    const complete = await readContext(paths, cwd, { maxLines: 400 });
+    expect(complete.truncated).toBe(false);
+  });
+
+  it('warns when the index exceeds the Claude Code byte limit', async () => {
+    await initStore(paths);
+    const directory = await scopeDirectory(paths, cwd, 'global');
+    await writeAtomic(join(directory, 'MEMORY.md'), `# Memory\n\n${'a'.repeat(26000)}\n`);
+    expect((await indexIssues(paths)).some((issue) => issue.message.includes('25000'))).toBe(true);
   });
 
   it('fails concurrent mutations without corrupting the store and permits retry', async () => {

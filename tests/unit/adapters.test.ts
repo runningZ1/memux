@@ -1,7 +1,9 @@
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { encodeProjectDirectory } from '../../src/adapters/claude.js';
 import { createAdapters } from '../../src/adapters/registry.js';
+import { ANTIGRAVITY_COMMAND, GEMINI_COMMAND } from '../../src/adapters/shared/json-hook-helper.js';
 import { pathExists, readJson, readToml, readYaml, writeAtomic } from '../../src/core/config-file.js';
 import { getPaths } from '../../src/core/paths.js';
 import { renderPiExtension } from '../../src/templates/pi-extension.js';
@@ -117,5 +119,142 @@ describe('adapter planning and filesystem boundaries', () => {
     expect(renderPiExtension('pi')).toContain('systemPrompt: string');
     expect(renderPiExtension('omp')).toContain('systemPrompt: string[]');
     expect(renderPiExtension('omp')).toContain('[memory, ...event.systemPrompt]');
+  });
+
+  it('disables OMP autolearn while preserving YAML comments', async () => {
+    const { paths, adapters, options } = await workspace();
+    const omp = adapters.find((adapter) => adapter.id === 'omp');
+    if (!omp) throw new Error('Missing OMP adapter.');
+    const path = join(paths.omp, 'agent', 'config.yml');
+    await writeAtomic(
+      path,
+      '# Preserve this comment\nautolearn:\n  enabled: true\nmemory:\n  backend: local\n',
+    );
+    await commit(await omp.plan(options));
+    const text = await readFile(path, 'utf8');
+    expect(text).toContain('# Preserve this comment');
+    const document = await readYaml(path);
+    expect(document?.getIn(['autolearn', 'enabled'])).toBe(false);
+    expect(document?.getIn(['memory', 'backend'])).toBe('off');
+    expect((await omp.checkHealth(options)).filter((entry) => entry.level === 'error')).toEqual([]);
+  });
+
+  it('encodes long Claude project directories with a base-36 hash suffix', () => {
+    const long = `C:\\${'projects-'.repeat(30)}final`;
+    const encoded = encodeProjectDirectory(long);
+    const prefix = long.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200);
+    expect(encoded.startsWith(`${prefix}-`)).toBe(true);
+    expect(encoded.slice(prefix.length + 1)).toMatch(/^[0-9a-z]+$/);
+  });
+
+  it('reports and repairs the Claude forced-enable environment switch', async () => {
+    const { paths, adapters, options } = await workspace();
+    const claude = adapters[0];
+    if (!claude) throw new Error('Missing Claude adapter.');
+    const path = join(paths.claude, 'settings.json');
+    await writeAtomic(
+      path,
+      `${JSON.stringify({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0' } }, null, 2)}\n`,
+    );
+    const before = await claude.checkHealth(options);
+    expect(before.some((entry) => entry.code === 'MEMUX_E007')).toBe(true);
+    await commit(await claude.plan(options));
+    const settings = await readJson<{ env: Record<string, string>; autoMemoryEnabled: boolean }>(path);
+    expect(settings?.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
+    expect(settings?.autoMemoryEnabled).toBe(false);
+    const after = await claude.checkHealth(options);
+    expect(after.some((entry) => entry.code === 'MEMUX_E007')).toBe(false);
+  });
+
+  it('warns about Claude directory overrides and managed memory policy', async () => {
+    const { directory, paths, adapters, options } = await workspace();
+    const claude = adapters[0];
+    if (!claude) throw new Error('Missing Claude adapter.');
+    await writeAtomic(
+      join(paths.claude, 'settings.json'),
+      `${JSON.stringify({ autoMemoryDirectory: join(directory, 'custom-memory') }, null, 2)}\n`,
+    );
+    expect((await claude.checkHealth(options)).some((entry) => entry.code === 'MEMUX_W007')).toBe(true);
+    paths.claudeManaged = join(directory, 'managed');
+    await writeAtomic(join(paths.claudeManaged, 'CLAUDE.md'), '# Managed\n');
+    await writeAtomic(
+      join(paths.claudeManaged, 'managed-settings.json'),
+      `${JSON.stringify({ autoMemoryEnabled: true }, null, 2)}\n`,
+    );
+    const issues = await claude.checkHealth(options);
+    expect(issues.some((entry) => entry.code === 'MEMUX_I001')).toBe(true);
+    expect(issues.some((entry) => entry.code === 'MEMUX_W006')).toBe(true);
+  });
+
+  it('scans Gemini project memory through the projects mapping and skips skills', async () => {
+    const { directory, paths, adapters } = await workspace();
+    const antigravity = adapters.find((adapter) => adapter.id === 'antigravity');
+    if (!antigravity) throw new Error('Missing Antigravity adapter.');
+    await writeAtomic(
+      join(paths.antigravity, 'projects.json'),
+      `${JSON.stringify({ projects: { [directory]: 'mapped' } }, null, 2)}\n`,
+    );
+    await writeAtomic(join(paths.antigravity, 'tmp', 'mapped', 'memory', 'MEMORY.md'), '# Notes\n');
+    await writeAtomic(join(paths.antigravity, 'tmp', 'mapped', 'memory', 'skills', 'x.md'), '# Skill\n');
+    await writeAtomic(join(paths.antigravity, 'tmp', 'legacy', 'GEMINI.md'), '# Legacy\n');
+    const items = await antigravity.scanNativeMemories();
+    expect(items).toHaveLength(2);
+    expect(items.find((item) => item.originalPath.endsWith('MEMORY.md'))?.projectHint).toBe(directory);
+    expect(items.find((item) => item.originalPath.endsWith('GEMINI.md'))?.projectHint).toBeUndefined();
+    const detection = await antigravity.detect();
+    expect(detection.nativeMemoryPaths).toEqual([join(paths.antigravity, 'tmp', 'mapped', 'memory')]);
+  });
+
+  it('warns when Codex writes both memory layouts', async () => {
+    const { paths, adapters, options } = await workspace();
+    await writeAtomic(join(paths.codex, 'config.toml'), '[memories]\ndual_write = true\n');
+    const codex = adapters.find((adapter) => adapter.id === 'codex');
+    if (!codex) throw new Error('Missing Codex adapter.');
+    await commit(await codex.plan(options));
+    expect((await codex.checkHealth(options)).some((entry) => entry.code === 'MEMUX_W005')).toBe(true);
+  });
+
+  it('writes Gemini CLI hooks into settings.json and Antigravity hooks into config/hooks.json', async () => {
+    const { paths, adapters, options } = await workspace();
+    const antigravity = adapters.find((adapter) => adapter.id === 'antigravity');
+    if (!antigravity) throw new Error('Missing Antigravity adapter.');
+    await commit(await antigravity.plan(options));
+    const settings = await readJson<{
+      hooks: { SessionStart: { hooks: { command: string }[] }[] };
+    }>(join(paths.antigravity, 'settings.json'));
+    expect(settings?.hooks.SessionStart[0]?.hooks[0]?.command).toBe(GEMINI_COMMAND);
+    const hooks = await readJson<{ memux: { SessionStart: { command: string }[] } }>(
+      join(paths.antigravity, 'config', 'hooks.json'),
+    );
+    expect(hooks?.memux.SessionStart[0]?.command).toBe(ANTIGRAVITY_COMMAND);
+    expect((await antigravity.checkHealth(options)).filter((entry) => entry.level === 'error')).toEqual([]);
+  });
+
+  it('injects the protocol into project instruction files when enabled', async () => {
+    const { directory, adapters } = await workspace();
+    const options = {
+      cwd: directory,
+      installHooks: true,
+      suppressNativeMemory: true,
+      manageProjectFiles: true,
+      projectRoot: directory,
+    };
+    const expected = new Map([
+      ['claude', 'CLAUDE.md'],
+      ['codex', 'AGENTS.md'],
+      ['antigravity', 'AGENTS.md'],
+      ['pi', 'AGENTS.md'],
+      ['omp', 'AGENTS.md'],
+    ]);
+    for (const adapter of adapters) {
+      const changes = await adapter.plan(options);
+      const projectChange = changes.find(
+        (change) => change.kind === 'file' && change.path === join(directory, expected.get(adapter.id) ?? ''),
+      );
+      expect(projectChange, adapter.id).toBeDefined();
+      if (projectChange?.kind === 'file') {
+        expect(String(projectChange.content).startsWith('<!-- MEMUX:START')).toBe(true);
+      }
+    }
   });
 });

@@ -81,6 +81,7 @@ export async function installHostDirectories(sandbox: Sandbox): Promise<Map<stri
     [join(sandbox.home, '.codex', 'AGENTS.md'), '# Coding rules\n\nUse strict TypeScript.\n'],
     [join(sandbox.home, '.codex', 'config.toml'), '# Personal configuration\nmodel = "gpt-5"\n'],
     [join(sandbox.home, '.gemini', 'AGENTS.md'), '# Workspace guidance\n\nPreserve existing APIs.\n'],
+    [join(sandbox.home, '.gemini', 'settings.json'), '{\n  "theme": "dark"\n}\n'],
     [join(sandbox.home, '.pi', 'agent', 'AGENTS.md'), '# Project practices\n\nRun the existing tests.\n'],
     [join(sandbox.home, '.omp', 'agent', 'AGENTS.md'), '# Development rules\n\nUse atomic file writes.\n'],
     [

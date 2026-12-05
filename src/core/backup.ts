@@ -20,6 +20,7 @@ export type BackupChange =
 export interface BackupPlan {
   cli: AdapterId;
   changes: BackupChange[];
+  projectRoot?: string;
 }
 export interface LifecycleImpact {
   cli: AdapterId;
@@ -79,13 +80,34 @@ function inside(baseDirectory: string, path: string): boolean {
 function same(a: Fingerprint, b: Fingerprint): boolean {
   return a.kind === b.kind && a.mode === b.mode && a.sha256 === b.sha256 && a.target === b.target;
 }
-function validOriginal(paths: MemuxPaths, cli: AdapterId, path: string): void {
-  if (!isAbsolute(path) || resolve(path) !== path || !inside(paths[cli], path))
-    fail(`Unapproved original path: ${path}`);
+const PROJECT_FILES = [
+  'CLAUDE.md',
+  'CLAUDE.local.md',
+  'AGENTS.md',
+  'GEMINI.md',
+  '.claude/CLAUDE.md',
+  '.claude/AGENTS.md',
+  '.gemini/GEMINI.md',
+];
+
+function validOriginal(paths: MemuxPaths, cli: AdapterId, path: string, projectRoot?: string): void {
+  if (!isAbsolute(path) || resolve(path) !== path) fail(`Unapproved original path: ${path}`);
+  if (inside(paths.home, path) || resolve(path) === resolve(paths.home))
+    fail(`Host path overlaps memux storage: ${path}`);
+  if (projectRoot) {
+    if (!isAbsolute(projectRoot) || resolve(projectRoot) !== projectRoot)
+      fail(`Unapproved project root: ${projectRoot}`);
+    if (inside(projectRoot, path)) {
+      const relativePath = relative(projectRoot, path).split(sep).join('/');
+      if (!PROJECT_FILES.includes(relativePath)) fail(`Unapproved project path: ${path}`);
+      return;
+    }
+  }
+  if (!inside(paths[cli], path)) fail(`Unapproved original path: ${path}`);
   const allowed: Record<AdapterId, string[]> = {
     claude: ['CLAUDE.md', 'settings.json'],
     codex: ['AGENTS.md', 'config.toml', 'hooks.json'],
-    antigravity: ['AGENTS.md', 'GEMINI.md', 'config/hooks.json'],
+    antigravity: ['AGENTS.md', 'GEMINI.md', 'settings.json', 'config/hooks.json'],
     pi: ['AGENTS.md', 'extensions/memux.ts'],
     omp: ['agent/AGENTS.md', 'agent/extensions/memux.ts', 'agent/config.yml', 'config.yml'],
   };
@@ -95,8 +117,6 @@ function validOriginal(paths: MemuxPaths, cli: AdapterId, path: string): void {
     !(cli === 'claude' && /^projects\/[^/]+\/memory$/.test(hostRelative))
   )
     fail(`Unapproved managed path: ${path}`);
-  if (inside(paths.home, path) || resolve(path) === resolve(paths.home))
-    fail(`Host path overlaps memux storage: ${path}`);
 }
 async function statOptional(path: string) {
   try {
@@ -224,7 +244,7 @@ async function loadBackup(paths: MemuxPaths, cli: AdapterId, name: string): Prom
     return fail(`Invalid backup manifest: ${dir}`);
   const seen = new Set<string>();
   for (const record of manifest.files) {
-    validOriginal(paths, cli, record.originalPath);
+    validOriginal(paths, cli, record.originalPath, record.projectRoot);
     if (seen.has(record.originalPath)) fail('Duplicate manifest path');
     seen.add(record.originalPath);
     validateFingerprint(record.original);
@@ -341,7 +361,7 @@ export async function applyBackupPlans(
         };
     loaded.push(backup);
     for (const change of plan.changes) {
-      validOriginal(paths, plan.cli, change.path);
+      validOriginal(paths, plan.cli, change.path, plan.projectRoot);
       if (change.kind === 'link' && (!isAbsolute(change.target) || !inside(paths.home, change.target)))
         fail(`Unapproved link target: ${change.target}`);
       const before = await observe(change.path);
@@ -369,6 +389,9 @@ export async function applyBackupPlans(
           existed: before.fingerprint.kind !== 'absent',
           original: before.fingerprint,
           expected: before.fingerprint,
+          ...(plan.projectRoot && inside(plan.projectRoot, change.path)
+            ? { projectRoot: plan.projectRoot }
+            : {}),
         };
         if (before.fingerprint.kind === 'file') {
           record.backupRelPath = `files/${randomUUID()}`;
@@ -494,7 +517,7 @@ export async function applyBackupPlans(
 export async function restoreBackups(
   paths: MemuxPaths,
   ids: AdapterId[],
-  options: { dryRun?: boolean; commit?: () => Promise<void> } = {},
+  options: { dryRun?: boolean; commit?: () => Promise<void>; projectOnly?: boolean } = {},
 ): Promise<BackupResult> {
   const map = await latest(paths);
   const backups: LoadedBackup[] = [];
@@ -507,8 +530,13 @@ export async function restoreBackups(
       continue;
     }
     const backup = await loadBackup(paths, cli, name);
+    const selected = backup.manifest.files.filter((record) => !options.projectOnly || record.projectRoot);
+    if (selected.length === 0) {
+      warnings.push(`No project files are managed for ${cli}.`);
+      continue;
+    }
     backups.push(backup);
-    for (const record of backup.manifest.files) {
+    for (const record of selected) {
       if (record.userModified)
         fail(
           `User edits retained during repair prevent pristine eject: ${record.originalPath}. Preserve those edits before restoring the original snapshot.`,
@@ -549,7 +577,9 @@ export async function restoreBackups(
     await saveJson(join(backup.dir, 'manifest.json'), backup.manifest);
   }
   await options.commit?.();
-  for (const backup of backups) delete map[backup.manifest.cli];
+  if (!options.projectOnly) {
+    for (const backup of backups) delete map[backup.manifest.cli];
+  }
   if (backups.length) await saveJson(join(backupsDir(paths), 'latest.json'), map);
   return { impact, warnings };
 }

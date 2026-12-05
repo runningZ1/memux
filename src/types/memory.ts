@@ -29,6 +29,7 @@ export interface ContextOptions {
   brief?: boolean;
   maxChars?: number;
   maxTokens?: number;
+  maxLines?: number;
 }
 
 export interface ContextResult {

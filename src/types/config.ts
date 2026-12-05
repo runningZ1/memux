@@ -7,12 +7,18 @@ export interface AdapterConfig {
   enabled: boolean;
   installHooks: boolean;
   suppressNativeMemory: boolean;
+  manageProjectFiles: boolean;
   symlinkNativeDir?: boolean;
 }
 
 export interface MemuxConfig {
-  version: 1;
-  limits: { indexSoftLines: number; indexHardLines: number; hookMaxChars: number };
+  version: 2;
+  limits: {
+    indexSoftLines: number;
+    indexHardLines: number;
+    hookMaxChars: number;
+    hookMaxLines: number;
+  };
   adapters: Record<AdapterId, AdapterConfig>;
   redaction: { enabled: boolean; mode: 'block' | 'redact' };
 }
@@ -44,6 +50,7 @@ export interface BackupFileRecord {
   existed: boolean;
   backupRelPath?: string;
   sha256?: string;
+  projectRoot?: string;
 }
 
 export interface BackupManifest {

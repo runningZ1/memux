@@ -40,6 +40,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'preview changes without writing files')
     .option('--no-hooks', 'disable hook installation')
     .option('--symlink', 'redirect Claude native project memory')
+    .option('--project', 'also manage project instruction files')
     .action(async (ids: string[], _options, command: Command) =>
       execute(command, () => takeover(getPaths(), ids, command.optsWithGlobals())),
     );
@@ -48,6 +49,7 @@ export function createProgram(): Command {
     .command('eject [cli...]')
     .description('restore original host files from snapshots')
     .option('--all', 'eject all enabled adapters')
+    .option('--project', 'restore project instruction files only')
     .option('--dry-run', 'preview changes without writing files')
     .action(async (ids: string[], _options, command: Command) =>
       execute(command, () => eject(getPaths(), ids, command.optsWithGlobals())),
@@ -84,6 +86,7 @@ export function createProgram(): Command {
     .option('--scope <scope>', 'global, project, or all', 'all')
     .option('--max-chars <number>', 'limit context characters')
     .option('--max-tokens <number>', 'limit approximate context tokens')
+    .option('--max-lines <number>', 'limit context lines')
     .action(async (_options, command: Command) =>
       execute(command, () => context(getPaths(), command.optsWithGlobals())),
     );
@@ -116,8 +119,9 @@ export function createProgram(): Command {
     .command('hook <event>')
     .description('handle a coding agent hook')
     .requiredOption('--cli <id>', 'calling coding agent CLI')
-    .action(async (event: string, options: { cli: string }) => {
-      await hook(getPaths(), event, options.cli);
+    .option('--host <host>', 'antigravity or gemini hook format', 'antigravity')
+    .action(async (event: string, options: { cli: string; host: string }) => {
+      await hook(getPaths(), event, options.cli, options.host);
       process.exitCode = 0;
     });
 

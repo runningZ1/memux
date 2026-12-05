@@ -14,9 +14,32 @@ import {
   object,
   planEntry,
   planFile,
+  planProjectEntry,
   scanMemories,
 } from './shared/files.js';
 import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
+
+const PROJECT_DIRECTORY_LIMIT = 200;
+const PROJECT_DIRECTORY_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+function javaStringHash(value: string): number {
+  let hash = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;
+  }
+  return hash;
+}
+
+function environmentDirectory(value: string, userHome: string): string | undefined {
+  if (/^~[\\/]/.test(value)) return resolve(userHome, value.slice(2));
+  return isAbsolute(value) ? resolve(value) : undefined;
+}
+
+export function encodeProjectDirectory(projectDirectory: string): string {
+  const encoded = projectDirectory.replace(/[^a-zA-Z0-9]/g, '-');
+  if (encoded.length <= PROJECT_DIRECTORY_LIMIT) return encoded;
+  return `${encoded.slice(0, PROJECT_DIRECTORY_LIMIT)}-${Math.abs(javaStringHash(projectDirectory)).toString(36)}`;
+}
 
 // 会话记录的首屏包含真实 cwd，用它还原编码目录对应的项目路径。
 async function transcriptProject(directory: string): Promise<string | undefined> {
@@ -46,13 +69,16 @@ export class ClaudeAdapter implements CliAdapter {
   constructor(private readonly paths: MemuxPaths) {}
 
   async detect() {
+    const override = this.directoryOverride(this.paths.userHome);
     return {
       installed: await isInstalled('claude', this.paths.claude),
       configDir: this.paths.claude,
       entryFile: join(this.paths.claude, 'CLAUDE.md'),
-      nativeMemoryPaths: (await childDirectories(join(this.paths.claude, 'projects'))).map((directory) =>
-        join(directory, 'memory'),
-      ),
+      nativeMemoryPaths: override
+        ? [override.path]
+        : (await childDirectories(join(this.paths.claude, 'projects'))).map((directory) =>
+            join(directory, 'memory'),
+          ),
     };
   }
 
@@ -62,16 +88,45 @@ export class ClaudeAdapter implements CliAdapter {
     return object((await readJson(path)) ?? {}, path);
   }
 
+  private directoryOverride(userHome: string): { path: string; variable: string } | undefined {
+    const cowork = process.env.CLAUDE_COWORK_MEMORY_PATH_OVERRIDE;
+    if (cowork) {
+      const path = environmentDirectory(cowork, userHome);
+      if (path) return { path, variable: 'CLAUDE_COWORK_MEMORY_PATH_OVERRIDE' };
+    }
+    const remote = process.env.CLAUDE_CODE_REMOTE_MEMORY_DIR;
+    if (remote) {
+      const path = environmentDirectory(remote, userHome);
+      if (path) return { path, variable: 'CLAUDE_CODE_REMOTE_MEMORY_DIR' };
+    }
+    const name = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+    if (name && process.env.CLAUDE_CONFIG_DIR && PROJECT_DIRECTORY_NAME.test(name)) {
+      return {
+        path: join(this.paths.claude, 'projects', name, 'memory'),
+        variable: 'CLAUDE_CODE_PROJECT_DIR_NAME',
+      };
+    }
+    return undefined;
+  }
+
   private nativeDirectory(cwd: string): string {
+    const override = this.directoryOverride(this.paths.userHome);
+    if (override) return override.path;
     const project = resolveProject(cwd);
-    const encoded = project.projectDirectory.replace(/[^a-zA-Z0-9]/g, '-');
-    return join(this.paths.claude, 'projects', encoded, 'memory');
+    return join(this.paths.claude, 'projects', encodeProjectDirectory(project.projectDirectory), 'memory');
   }
 
   async plan(options: AdapterOptions): Promise<Change[]> {
     const settings = await this.settings();
     const merged = mergeSessionStartHook(settings, this.id, options.installHooks);
-    if (options.suppressNativeMemory) merged.autoMemoryEnabled = false;
+    if (options.suppressNativeMemory) {
+      merged.autoMemoryEnabled = false;
+      const env = merged.env === undefined ? {} : object(merged.env, 'Claude env');
+      if (env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '0') {
+        env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
+        merged.env = env;
+      }
+    }
     const changes = await planEntry(join(this.paths.claude, 'CLAUDE.md'), this.paths.claude);
     const path = join(this.paths.claude, 'settings.json');
     if (JSON.stringify(settings) !== JSON.stringify(merged)) {
@@ -90,6 +145,13 @@ export class ClaudeAdapter implements CliAdapter {
         changes.push({ kind: 'link', path: native, target });
       }
     }
+    if (options.manageProjectFiles && options.projectRoot) {
+      const projectroot = options.projectRoot;
+      const claude = join(projectroot, 'CLAUDE.md');
+      const agents = join(projectroot, 'AGENTS.md');
+      const target = !(await pathExists(claude)) && (await pathExists(agents)) ? agents : claude;
+      changes.push(...(await planProjectEntry(target, projectroot)));
+    }
     return changes;
   }
 
@@ -98,6 +160,25 @@ export class ClaudeAdapter implements CliAdapter {
     const settings = await this.settings();
     if (options.suppressNativeMemory && settings.autoMemoryEnabled !== false) {
       issues.push(issue('MEMUX_E004', 'Claude autoMemoryEnabled must be false.'));
+    }
+    const env = settings.env === undefined ? {} : object(settings.env, 'Claude env');
+    if (options.suppressNativeMemory && env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '0') {
+      issues.push(
+        issue(
+          'MEMUX_E007',
+          'CLAUDE_CODE_DISABLE_AUTO_MEMORY=0 forces native memory on.',
+          'Set CLAUDE_CODE_DISABLE_AUTO_MEMORY to 1 in settings.json.',
+        ),
+      );
+    }
+    if (options.suppressNativeMemory && process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '0') {
+      issues.push(
+        issue(
+          'MEMUX_E007',
+          'The process environment sets CLAUDE_CODE_DISABLE_AUTO_MEMORY=0.',
+          'Unset CLAUDE_CODE_DISABLE_AUTO_MEMORY in the process environment.',
+        ),
+      );
     }
     if (
       options.installHooks &&
@@ -117,10 +198,74 @@ export class ClaudeAdapter implements CliAdapter {
         issues.push(issue('MEMUX_E006', `Claude memory link needs repair: ${native}`));
       }
     }
+    const override = this.directoryOverride(this.paths.userHome);
+    if (override) {
+      issues.push(
+        issue(
+          'MEMUX_W007',
+          `${override.variable} changes the Claude memory directory, so memux directory links point elsewhere.`,
+          `Unset ${override.variable} or review the redirected memory directory.`,
+        ),
+      );
+    }
+    if (settings.autoMemoryDirectory !== undefined) {
+      issues.push(
+        issue(
+          'MEMUX_W007',
+          'Claude autoMemoryDirectory takes precedence over the memux directory link.',
+          'Remove autoMemoryDirectory or review the redirected directory.',
+        ),
+      );
+    }
+    issues.push(...(await this.managedPolicyIssues(settings)));
+    return issues;
+  }
+
+  private async managedPolicyIssues(settings: Record<string, unknown>): Promise<HealthIssue[]> {
+    const issues: HealthIssue[] = [];
+    if (await pathExists(join(this.paths.claudeManaged, 'CLAUDE.md'))) {
+      issues.push({
+        level: 'info',
+        code: 'MEMUX_I001',
+        message: 'Claude managed CLAUDE.md loads before the memux protocol block.',
+        fixHint: 'Review the enterprise instruction file.',
+      });
+    }
+    const managed: string[] = [];
+    if (await pathExists(join(this.paths.claudeManaged, 'managed-settings.json'))) {
+      managed.push(join(this.paths.claudeManaged, 'managed-settings.json'));
+    }
+    const fragmentDirectory = join(this.paths.claudeManaged, 'managed-settings.d');
+    if (await pathExists(fragmentDirectory)) {
+      for (const name of await readdir(fragmentDirectory)) {
+        if (name.endsWith('.json')) managed.push(join(fragmentDirectory, name));
+      }
+    }
+    for (const path of managed) {
+      const policy = object((await readJson(path)) ?? {}, path);
+      const policyEnv = policy.env === undefined ? {} : object(policy.env, `${path} env`);
+      if (
+        policy.autoMemoryEnabled !== undefined ||
+        policy.autoMemoryDirectory !== undefined ||
+        policyEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== undefined
+      ) {
+        issues.push(
+          issue(
+            'MEMUX_W006',
+            `Managed Claude settings at ${path} override memory settings, so memux changes may not take effect.`,
+            'Ask the organization administrator to review the managed policy.',
+          ),
+        );
+      }
+    }
     return issues;
   }
 
   async scanNativeMemories(): Promise<NativeMemoryItem[]> {
+    const override = this.directoryOverride(this.paths.userHome);
+    if (override) {
+      return scanMemories(this.id, [{ path: override.path, scope: 'project' }]);
+    }
     const directories = await childDirectories(join(this.paths.claude, 'projects'));
     const hints = await Promise.all(directories.map(transcriptProject));
     return scanMemories(

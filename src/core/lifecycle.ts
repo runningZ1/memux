@@ -15,16 +15,19 @@ import {
 import { readJson, withLock, writeJson } from './config-file.js';
 import { MemuxError } from './output.js';
 import type { MemuxPaths } from './paths.js';
-import { initStore, loadConfig, registerProject } from './store.js';
+import { resolveProject } from './project-id.js';
+import { type StoredConfig, initStore, loadConfig, registerProject } from './store.js';
 
 export interface TakeoverOptions {
   dryRun?: boolean;
   hooks?: boolean;
   symlink?: boolean;
+  project?: boolean;
 }
 export interface EjectOptions {
   all?: boolean;
   dryRun?: boolean;
+  project?: boolean;
 }
 export interface LifecycleResult {
   dryRun: boolean;
@@ -62,11 +65,14 @@ function adapterOptions(
   config: MemuxConfig | undefined,
   id: AdapterId,
   options: TakeoverOptions,
+  projectRoot: string,
 ): AdapterOptions {
   return {
     cwd,
     installHooks: options.hooks ?? config?.adapters[id].installHooks ?? true,
     suppressNativeMemory: true,
+    manageProjectFiles: options.project ?? config?.adapters[id].manageProjectFiles ?? false,
+    projectRoot,
     symlinkNativeDir: id === 'claude' && (options.symlink ?? config?.adapters[id].symlinkNativeDir ?? false),
   };
 }
@@ -81,6 +87,7 @@ async function prepare(
   const adapters: CliAdapter[] = [];
   const plans: BackupPlan[] = [];
   const warnings: string[] = [];
+  const projectRoot = resolveProject(cwd).projectDirectory;
   for (const adapter of createAdapters(paths)) {
     if (requested.length && !requested.includes(adapter.id)) continue;
     await assertSafeParents(join(paths[adapter.id], 'entry'));
@@ -90,8 +97,12 @@ async function prepare(
       warnings.push(
         `${adapter.displayName} was not detected. Explicitly requested configuration will be created.`,
       );
-    const settings = adapterOptions(cwd, config, adapter.id, options);
-    plans.push({ cli: adapter.id, changes: await adapter.plan(settings) });
+    const settings = adapterOptions(cwd, config, adapter.id, options, projectRoot);
+    plans.push({
+      cli: adapter.id,
+      changes: await adapter.plan(settings),
+      ...(settings.manageProjectFiles ? { projectRoot } : {}),
+    });
     adapters.push(adapter);
     const issues = await adapter.checkHealth(settings);
     warnings.push(...issues.filter((issue) => issue.level === 'warn').map((issue) => issue.message));
@@ -106,8 +117,9 @@ export async function takeover(
   options: TakeoverOptions = {},
 ): Promise<LifecycleResult> {
   await safeMetadata(paths);
-  const existing = await readJson<MemuxConfig>(join(paths.home, 'config.json'));
-  const config = existing === undefined ? undefined : await loadConfig(paths);
+  const existing = await readJson<StoredConfig>(join(paths.home, 'config.json'));
+  // 旧版配置由初始化迁移，预检阶段不写文件。
+  const config = existing?.version === 2 ? await loadConfig(paths) : undefined;
   const preview = await prepare(paths, cwd, ids, config, options);
   const checked = await applyBackupPlans(paths, preview.plans, { dryRun: true, repair: true });
   if (options.dryRun)
@@ -128,11 +140,18 @@ export async function takeover(
     const prepared = await prepare(paths, cwd, ids, currentConfig, options);
     const nextConfig = structuredClone(currentConfig);
     for (const adapter of prepared.adapters) {
-      const settings = adapterOptions(cwd, currentConfig, adapter.id, options);
+      const settings = adapterOptions(
+        cwd,
+        currentConfig,
+        adapter.id,
+        options,
+        resolveProject(cwd).projectDirectory,
+      );
       nextConfig.adapters[adapter.id] = {
         enabled: true,
         installHooks: settings.installHooks,
         suppressNativeMemory: true,
+        manageProjectFiles: settings.manageProjectFiles ?? false,
         ...(adapter.id === 'claude' ? { symlinkNativeDir: settings.symlinkNativeDir } : {}),
       };
     }
@@ -165,9 +184,12 @@ export async function eject(
         ? [...new Set([...activeIds, ...ADAPTER_IDS.filter((id) => config.adapters[id].enabled)])]
         : [...new Set(ids)];
     const nextConfig = structuredClone(config);
-    for (const id of selected) nextConfig.adapters[id].enabled = false;
+    if (!options.project) {
+      for (const id of selected) nextConfig.adapters[id].enabled = false;
+    }
     const result = await restoreBackups(paths, selected, {
       dryRun: options.dryRun,
+      projectOnly: options.project,
       commit: () => writeJson(join(paths.home, 'config.json'), nextConfig),
     });
     return { dryRun: options.dryRun ?? false, adapters: selected, ...result };
@@ -192,7 +214,12 @@ export async function adapterHealth(
   const repairIds: AdapterId[] = [];
   for (const adapter of createAdapters(paths)) {
     if (!config.adapters[adapter.id].enabled) continue;
-    const found = await adapter.checkHealth({ cwd, ...config.adapters[adapter.id] });
+    const settings = {
+      cwd,
+      projectRoot: resolveProject(cwd).projectDirectory,
+      ...config.adapters[adapter.id],
+    };
+    const found = await adapter.checkHealth(settings);
     issues.push(...found);
     if (options.fix && found.some((issue) => issue.level === 'error')) repairIds.push(adapter.id);
   }
@@ -203,7 +230,11 @@ export async function adapterHealth(
     issues.length = 0;
     for (const adapter of createAdapters(paths)) {
       if (!config.adapters[adapter.id].enabled) continue;
-      const remaining = await adapter.checkHealth({ cwd, ...config.adapters[adapter.id] });
+      const remaining = await adapter.checkHealth({
+        cwd,
+        projectRoot: resolveProject(cwd).projectDirectory,
+        ...config.adapters[adapter.id],
+      });
       issues.push(...remaining);
       if (repairIds.includes(adapter.id) && !remaining.some((issue) => issue.level === 'error'))
         fixed.push(adapter.id);

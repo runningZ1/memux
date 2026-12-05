@@ -7,6 +7,7 @@ export interface TakeoverCommandOptions extends CommandOptions {
   dryRun?: boolean;
   hooks?: boolean;
   symlink?: boolean;
+  project?: boolean;
 }
 
 export async function takeover(
@@ -18,6 +19,7 @@ export async function takeover(
     dryRun: options.dryRun,
     hooks: options.hooks !== false,
     symlink: options.symlink,
+    project: options.project,
   });
   return { data, text: JSON.stringify(data, null, 2), warnings: data.warnings };
 }

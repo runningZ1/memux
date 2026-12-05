@@ -4,6 +4,8 @@ export interface AdapterOptions {
   cwd: string;
   installHooks: boolean;
   suppressNativeMemory: boolean;
+  manageProjectFiles?: boolean;
+  projectRoot?: string;
   symlinkNativeDir?: boolean;
 }
 
