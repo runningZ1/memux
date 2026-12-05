@@ -51,6 +51,12 @@ it('runs five-host takeover, health, hooks, idempotence, and byte-exact eject', 
   run(['takeover']);
   expect(await snapshot(sandbox.home)).toEqual(managed);
   expect(run(['doctor']).issues.filter((issue: { level: string }) => issue.level === 'error')).toEqual([]);
+  await writeAtomic(
+    join(sandbox.home, '.codex', 'memories', 'MEMORY.md'),
+    '# New native memory\n\nUnimported configuration detail.\n',
+  );
+  const warning = run(['doctor']).issues.find((issue: { code: string }) => issue.code === 'MEMUX_W004');
+  expect(warning).toMatchObject({ level: 'warn' });
   for (const cli of ['claude', 'codex', 'antigravity']) {
     const result = sandbox.run(
       ['hook', 'session-start', '--cli', cli],

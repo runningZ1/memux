@@ -138,3 +138,29 @@ export async function importMemories(
   };
   return options.dryRun ? processCandidates() : withLock(paths.home, processCandidates, '.import-lock');
 }
+
+export interface UnimportedNativeMemory {
+  cli: AdapterId;
+  path: string;
+}
+
+export async function unimportedNativeMemories(
+  paths: MemuxPaths,
+  ids: AdapterId[] = [],
+): Promise<UnimportedNativeMemory[]> {
+  const ledger = (await readJson<ImportLedger>(join(paths.home, 'imports.json'))) ?? {
+    version: 1,
+    hashes: {},
+  };
+  validateLedger(ledger);
+  const imported = new Set(Object.keys(ledger.hashes).map((key) => key.slice(key.lastIndexOf(':') + 1)));
+  const pending: UnimportedNativeMemory[] = [];
+  for (const adapter of createAdapters(paths).filter((entry) => ids.length === 0 || ids.includes(entry.id))) {
+    for (const item of await adapter.scanNativeMemories()) {
+      if (!imported.has(contentHash(item.content))) {
+        pending.push({ cli: adapter.id, path: item.originalPath });
+      }
+    }
+  }
+  return pending;
+}
