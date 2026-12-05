@@ -66,13 +66,13 @@ export async function writeAtomic(path: string, content: string | Buffer, mode?:
   const temporary = join(dirname(path), `.memux.tmp.${process.pid}.${randomBytes(8).toString('hex')}`);
   const file = await open(temporary, 'wx', originalMode ?? 0o600);
   try {
-    if (originalMode !== undefined) await file.chmod(originalMode);
-    await file.writeFile(content);
-    await file.sync();
-  } finally {
-    await file.close();
-  }
-  try {
+    try {
+      if (originalMode !== undefined) await file.chmod(originalMode);
+      await file.writeFile(content);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });

@@ -1,0 +1,128 @@
+import { join } from 'node:path';
+import TOML from '@iarna/toml';
+import { pathExists, readJson, readText, readToml } from '../core/config-file.js';
+import { MemuxError } from '../core/output.js';
+import type { MemuxPaths } from '../core/paths.js';
+import type { AdapterOptions, Change, CliAdapter, HealthIssue, NativeMemoryItem } from '../types/adapter.js';
+import {
+  assertOwnedPath,
+  entryHealth,
+  isInstalled,
+  issue,
+  jsonText,
+  object,
+  planEntry,
+  planFile,
+  scanMemories,
+} from './shared/files.js';
+import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
+
+export class CodexAdapter implements CliAdapter {
+  readonly id = 'codex';
+  readonly displayName = 'Codex CLI';
+  constructor(private readonly paths: MemuxPaths) {}
+
+  async detect() {
+    return {
+      installed: await isInstalled('codex', this.paths.codex),
+      configDir: this.paths.codex,
+      entryFile: join(this.paths.codex, 'AGENTS.md'),
+      nativeMemoryPaths: [join(this.paths.codex, 'memories')],
+    };
+  }
+
+  private async configuration() {
+    const tomlPath = join(this.paths.codex, 'config.toml');
+    const hookPath = join(this.paths.codex, 'hooks.json');
+    await assertOwnedPath(tomlPath, this.paths.codex);
+    await assertOwnedPath(hookPath, this.paths.codex);
+    const config = (await readToml(tomlPath)) ?? {};
+    const external = object((await readJson(hookPath)) ?? {}, hookPath);
+    if (config.hooks !== undefined && external.hooks !== undefined) {
+      throw new MemuxError(
+        'HOOK_SOURCE_CONFLICT',
+        'Codex has both inline hooks and hooks.json. Select one source.',
+      );
+    }
+    return { config, external, tomlPath, hookPath, inline: config.hooks !== undefined };
+  }
+
+  async plan(options: AdapterOptions): Promise<Change[]> {
+    const { config, external, tomlPath, hookPath, inline } = await this.configuration();
+    const before = JSON.stringify(config);
+    const features = config.features === undefined ? {} : object(config.features, 'Codex features');
+    if (options.installHooks && features.hooks === false) {
+      throw new MemuxError('HOOKS_DISABLED', 'Enable Codex hooks or use --no-hooks.');
+    }
+    if (options.suppressNativeMemory) {
+      const memories = config.memories === undefined ? {} : object(config.memories, 'Codex memories');
+      config.memories = {
+        ...memories,
+        generate_memories: false,
+        use_memories: false,
+        disable_on_external_context: true,
+      } as TOML.JsonMap;
+    }
+    const changes: Change[] = await planEntry(join(this.paths.codex, 'AGENTS.md'), this.paths.codex);
+    if (inline) {
+      config.hooks = mergeSessionStartHook({ hooks: config.hooks }, this.id, options.installHooks)
+        .hooks as TOML.JsonMap;
+    } else {
+      const hooks = mergeSessionStartHook(external, this.id, options.installHooks);
+      if (JSON.stringify(hooks) !== JSON.stringify(external)) {
+        changes.push(
+          ...(await planFile(hookPath, jsonText(hooks, await readText(hookPath)), this.paths.codex)),
+        );
+      }
+    }
+    if (before !== JSON.stringify(config)) {
+      const original = (await readText(tomlPath)) ?? '';
+      changes.push(
+        ...(await planFile(
+          tomlPath,
+          TOML.stringify(config).replace(/\r?\n/g, original.includes('\r\n') ? '\r\n' : '\n'),
+          this.paths.codex,
+        )),
+      );
+    }
+    return changes;
+  }
+
+  async checkHealth(options: AdapterOptions): Promise<HealthIssue[]> {
+    const issues = await entryHealth(join(this.paths.codex, 'AGENTS.md'));
+    const { config, external, inline } = await this.configuration();
+    if (await pathExists(join(this.paths.codex, 'AGENTS.override.md'))) {
+      issues.push(
+        issue(
+          'MEMUX_W002',
+          'Codex AGENTS.override.md can override the memux entry.',
+          'Review AGENTS.override.md.',
+        ),
+      );
+    }
+    const memories = config.memories === undefined ? {} : object(config.memories, 'Codex memories');
+    if (
+      options.suppressNativeMemory &&
+      (memories.generate_memories !== false || memories.use_memories !== false)
+    ) {
+      issues.push(issue('MEMUX_E004', 'Codex native memory generation or use is enabled.'));
+    }
+    const source = inline ? { hooks: config.hooks } : external;
+    const features = config.features === undefined ? {} : object(config.features, 'Codex features');
+    if (options.installHooks && (!hasSessionStartHook(source, this.id) || features.hooks === false)) {
+      issues.push(issue('MEMUX_E005', 'Codex SessionStart hook is missing or disabled.'));
+    }
+    if (options.installHooks)
+      issues.push({
+        level: 'info',
+        code: 'CODEX_HOOK_TRUST',
+        message: 'Codex requires review of the installed hook.',
+        fixHint: 'Open /hooks in Codex and trust the memux hook.',
+      });
+    return issues;
+  }
+
+  async scanNativeMemories(): Promise<NativeMemoryItem[]> {
+    return scanMemories(this.id, [{ path: join(this.paths.codex, 'memories'), scope: 'global' }]);
+  }
+}
