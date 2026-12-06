@@ -1,13 +1,13 @@
 {
   "name": "memux",
   "version": "0.1.0",
-  "description": "A local memory multiplexer for coding agent CLIs",
+  "description": "Share project decisions and personal preferences across coding agents with local Markdown memory.",
   "license": "MIT",
   "type": "module",
   "bin": { "memux": "./dist/cli.js" },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": ["dist", "README.md", "README.zh-CN.md", "assets/memux-cover.webp", "LICENSE"],
   "engines": { "node": ">=20" },
   "scripts": {
     "dev": "tsx src/cli.ts",

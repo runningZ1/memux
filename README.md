@@ -1,36 +1,63 @@
 # memux
 
-Shared local memory for Claude Code, Codex CLI, Google Antigravity, Pi Agent, and OMP.
+English · [简体中文](README.zh-CN.md)
 
-memux stores global preferences and project knowledge in Markdown, puts a managed routing protocol at the top of each host's instruction file, and injects memory indexes at session startup. It runs as a command-line process and uses local files. Node.js 20 or newer is required.
+**Share project decisions and personal preferences across coding agents.**
+
+Save a project decision in Claude Code and retrieve it in a new Codex session for the same repository. memux stores shared memory in local Markdown and loads a short index when a configured agent starts. It runs without a daemon or a model API.
+
+Works with **Claude Code, Codex CLI, Google Antigravity, Pi, and OMP**.
+
+[Quick start](#quick-start) · [Supported hosts](#supported-hosts) · [Commands](#commands) · [Restore host configuration](#restore-original-host-files)
+
+![memux cover showing two terminals connected to a shared document](assets/memux-cover.webp)
 
 ## Quick start
+
+### 1. Install from source
+
+Requires Git and Node.js 20 or newer.
 
 ```sh
 git clone https://github.com/runningZ1/memux.git
 cd memux
-npm install
+npm ci
 npm run build
 npm link
-memux init
-memux takeover --dry-run
-memux takeover
-memux save --scope project --topic architecture --summary "Configuration uses atomic writes" --content "Write a temporary file in the destination directory, then rename it."
-memux context --brief
-memux search "atomic writes"
+memux --version
 ```
 
-Run commands from your project directory, or pass `--cwd /absolute/project/path`. `takeover` detects installed hosts from their configuration directories. Pass host IDs to select specific tools.
+The unscoped `memux` name on npm belongs to a different project. Use the source installation above.
+
+### 2. Save and find a project memory
+
+Run these commands in the repository whose memory you want to use. You can try this before connecting any agents.
 
 ```sh
-memux takeover claude codex
-memux doctor
-memux status --json
+memux init
+memux save --scope project --topic architecture --summary "Configuration uses atomic writes" --content "Write a temporary file in the destination directory, then rename it."
+memux search "atomic writes" --scope project
 ```
 
-Codex may require you to trust the installed hook through `/hooks` on first use.
+Search shows the saved summary and matching Markdown excerpts. `memux open --scope project` prints the project memory directory, where you can find `topics/architecture.md`.
 
-## Architecture
+### 3. Connect your agents
+
+With Claude Code and Codex already installed, preview the changes, connect both agents, and check their configuration. `takeover` backs up existing files before updating instructions, startup hooks, and host-specific memory settings. Substitute the [host IDs](#supported-hosts) for the tools you use.
+
+```sh
+memux takeover claude codex --dry-run
+memux takeover claude codex
+memux doctor
+```
+
+Start a new session in either agent from the same repository and ask, “How should this project update configuration files?” If Codex prompts you to trust the startup hook through `/hooks`, trust the hook and start a new session.
+
+The saved decision is to write a temporary file in the destination directory and then rename it into place.
+
+Use `memux eject claude codex` to restore the agents’ original configuration. memux keeps your saved memories.
+
+## How memory is shared
 
 ```mermaid
 flowchart TD
@@ -188,6 +215,10 @@ npm pack --dry-run
 ```
 
 Functional tests invoke the public CLI using real files under `.work/`, with isolated home, storage, and host configuration directories.
+
+## Get help
+
+Run `memux doctor` to check the integration and `memux <command> --help` to see available options. Report bugs or request features in [GitHub Issues](https://github.com/runningZ1/memux/issues).
 
 ## License
 
