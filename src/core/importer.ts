@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { createAdapters } from '../adapters/registry.js';
 import type { NativeMemoryItem } from '../types/adapter.js';
@@ -50,11 +51,16 @@ export async function importMemories(
   const candidates: { item: NativeMemoryItem; cwd: string; scope: MemoryScope; hash: string }[] = [];
   for (const adapter of createAdapters(paths).filter((entry) => ids.length === 0 || ids.includes(entry.id))) {
     for (const item of await adapter.scanNativeMemories()) {
-      const projectCwd = projectLocation(item, cwd, options.scope);
-      if (!projectCwd || !(await pathExists(projectCwd))) {
+      const scope = options.scope ?? item.scope;
+      if (scope === 'unassigned') {
         warnings.push(
-          `Cannot resolve project for ${item.originalPath}; use --scope project to select the current project.`,
+          `Unassigned memory ${item.originalPath}; review it before importing with an explicit scope.`,
         );
+        continue;
+      }
+      const projectCwd = projectLocation(item, cwd, options.scope);
+      if (!projectCwd || !(await pathExists(projectCwd)) || !(await stat(projectCwd)).isDirectory()) {
+        warnings.push(`Cannot resolve project directory for ${item.originalPath}.`);
         continue;
       }
       if (
@@ -68,7 +74,7 @@ export async function importMemories(
       candidates.push({
         item,
         cwd: projectCwd,
-        scope: options.scope ?? item.scope,
+        scope,
         hash: contentHash(item.content),
       });
     }

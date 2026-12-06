@@ -437,68 +437,93 @@ function positiveInteger(value: number, name: string): number {
   return value;
 }
 
+function contextBudget(text: string) {
+  return { chars: text.length, lines: lineCount(text), bytes: Buffer.byteLength(text) };
+}
+
+function clipContext(text: string, budget: ReturnType<typeof contextBudget>): string {
+  if (budget.lines <= 0 || budget.chars <= 0 || budget.bytes <= 0) return '';
+  const lineBounded = text.split('\n', budget.lines).join('\n');
+  let chars = 0;
+  let bytes = 0;
+  for (const character of lineBounded) {
+    bytes += Buffer.byteLength(character);
+    if (chars + character.length > budget.chars || bytes > budget.bytes) break;
+    chars += character.length;
+  }
+  return lineBounded.slice(0, chars).trimEnd();
+}
+
 export async function readContext(
   paths: MemuxPaths,
   cwd: string,
   options: ContextOptions = {},
 ): Promise<ContextResult> {
   const config = existsSync(join(paths.home, 'config.json')) ? await loadConfig(paths) : defaultConfig();
-  let budget = positiveInteger(options.maxChars ?? config.limits.hookMaxChars, 'maxChars');
-  const maxLines = positiveInteger(options.maxLines ?? config.limits.hookMaxLines, 'maxLines');
+  const budget = {
+    chars: positiveInteger(options.maxChars ?? config.limits.hookMaxChars, 'maxChars'),
+    lines: positiveInteger(options.maxLines ?? config.limits.hookMaxLines, 'maxLines'),
+    bytes:
+      options.maxTokens === undefined
+        ? Number.POSITIVE_INFINITY
+        : positiveInteger(options.maxTokens, 'maxTokens'),
+  };
   // 以每个 UTF-8 字节计一个 token 提供保守上限，无需绑定具体模型。
-  if (options.maxTokens !== undefined) positiveInteger(options.maxTokens, 'maxTokens');
   const sections: string[] = [];
   let projectId: string | undefined;
   for (const selected of memoryScopes(options.scope)) {
     const directory = await scopeDirectory(paths, cwd, selected);
     const raw = await readText(join(directory, 'MEMORY.md'));
     if (raw === undefined) continue;
-    let body = parseMemory(raw).body.trim();
+    let body = parseMemory(raw).body.trim().replace(/\r\n/g, '\n');
     if (!body.replace(/^#{1,6}\s+.*$/gm, '').trim()) continue;
     if (options.brief) {
       body = body.replace(/\r\n/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+    }
+    if (options.absoluteTopicPaths) {
+      body = body.replace(
+        /\[topics\/([a-z0-9]+(?:-[a-z0-9]+)*\.md)\]\(topics\/\1\)/g,
+        (_link, name: string) => `\`${join(directory, 'topics', name).replaceAll('\\', '/')}\``,
+      );
     }
     if (selected === 'project') projectId = basename(directory);
     const heading = selected === 'global' ? 'Global Memory' : `Project Memory (${projectId})`;
     sections.push(`# [memux] ${heading}\n${body}`);
   }
-  let content = sections.join('\n\n');
-  let truncated = false;
-  // 宿主先按行数限制注入内容，被截断时预留最后一行放标记。
-  if (lineCount(content) > maxLines) {
-    content = content
-      .split(/\r?\n/)
-      .slice(0, Math.max(0, maxLines - 1))
-      .join('\n');
-    truncated = true;
-  }
-  budget = Math.min(budget, content.length);
-  let text = '';
-  let bytes = 0;
-  for (const character of content) {
-    const nextBytes = bytes + Buffer.byteLength(character);
-    if (
-      text.length + character.length > budget ||
-      (options.maxTokens !== undefined && nextBytes > options.maxTokens)
-    )
-      break;
-    text += character;
-    bytes = nextBytes;
-  }
-  if (text.length < content.length) truncated = true;
-  if (truncated) {
-    const marker = '\n[memux: truncated]';
-    const fits = (value: string) =>
-      value.length <= budget &&
-      (options.maxTokens === undefined || Buffer.byteLength(value) <= options.maxTokens) &&
-      lineCount(value) <= maxLines;
-    if (fits(marker)) {
-      const characters = Array.from(text);
-      while (!fits(characters.join('') + marker)) characters.pop();
-      text = characters.join('') + marker;
+  const content = sections.join('\n\n');
+  const result = { ...(projectId ? { projectId } : {}) };
+  if (clipContext(content, budget) === content) return { ...result, text: content, truncated: false };
+
+  const marker = '[memux: truncated]';
+  const fitsMarker =
+    budget.lines >= 2 && budget.chars > marker.length + 1 && budget.bytes > marker.length + 1;
+  const available = fitsMarker
+    ? {
+        chars: budget.chars - marker.length - 1,
+        lines: budget.lines - 1,
+        bytes: budget.bytes - marker.length - 1,
+      }
+    : budget;
+  let text = clipContext(sections.at(-1) ?? '', available);
+  const [global, project] = sections;
+  if (global && project) {
+    const projectSize = contextBudget(project);
+    const globalPart = clipContext(global, {
+      chars: available.chars - 2 - Math.min(projectSize.chars, Math.ceil(available.chars / 2)),
+      lines: available.lines - 1 - Math.min(projectSize.lines, Math.ceil(available.lines / 2)),
+      bytes: available.bytes - 2 - Math.min(projectSize.bytes, Math.ceil(available.bytes / 2)),
+    });
+    const globalSize = contextBudget(globalPart);
+    if (globalPart) {
+      const projectPart = clipContext(project, {
+        chars: available.chars - globalSize.chars - 2,
+        lines: available.lines - globalSize.lines - 1,
+        bytes: available.bytes - globalSize.bytes - 2,
+      });
+      if (projectPart) text = `${globalPart}\n\n${projectPart}`;
     }
   }
-  return { text, ...(projectId ? { projectId } : {}), truncated };
+  return { ...result, text: fitsMarker && text ? `${text}\n${marker}` : text, truncated: true };
 }
 
 export async function memoryStats(paths: MemuxPaths, cwd: string): Promise<MemoryStats> {

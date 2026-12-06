@@ -109,7 +109,7 @@ memux open --scope project
 
 Topic names normalize to kebab-case. Summaries are single-line text with a 200-character limit. Repeated normalized index entries for the same topic are deduplicated. Indexes warn above 150 lines, issue a stronger warning above 200 lines, and warn when the index exceeds the 25000-byte Claude Code load limit.
 
-Context output prioritizes global memory within its budget, then includes project memory. Empty indexes produce empty text. The default injection budget is 6000 characters and 200 lines, and both limits can be changed in `config.json`.
+Context output reserves space for project memory when both indexes exceed the shared budget. Empty indexes produce empty text. The default injection budget is 6000 characters and 200 lines, and both limits can be changed in `config.json`.
 
 ### Import native history
 
@@ -119,7 +119,7 @@ memux import claude --scope project
 memux import --redact
 ```
 
-Imports scan native memory on demand, detect sensitive content, and record content hashes to avoid repeated imports. Codex imports cover `memories/` and `memories_v2/`, including extension notes and daily journals. Gemini imports read `projects.json`; Pi and OMP imports read session records when an encoded directory does not decode to an existing path. `--scope project` explicitly selects the current project. Native project memories with unresolved project locations produce warnings and are skipped until a destination is supplied.
+Imports scan native memory on demand, detect sensitive content, and record content hashes to avoid repeated imports. Codex rollout summaries in `memories/` and `memories_v2/` use their recorded working directory to select the project. Other Codex records, including aggregate summaries, extension notes, and journals, require an explicit scope. Use `--dry-run` to review routing before writing. Gemini imports read `projects.json`. Pi and OMP imports read session records when an encoded directory does not decode to an existing path. `--scope project` explicitly selects the current project. Native project memories with unresolved project locations produce warnings and are skipped until a destination is supplied.
 
 ### Restore original host files
 

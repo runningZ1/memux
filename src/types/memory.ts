@@ -27,6 +27,7 @@ export interface SaveMemoryResult {
 export interface ContextOptions {
   scope?: Scope;
   brief?: boolean;
+  absoluteTopicPaths?: boolean;
   maxChars?: number;
   maxTokens?: number;
   maxLines?: number;

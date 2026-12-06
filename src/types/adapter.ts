@@ -30,7 +30,7 @@ export interface HealthIssue {
 
 export interface NativeMemoryItem {
   sourceCli: AdapterId;
-  scope: 'global' | 'project';
+  scope: 'global' | 'project' | 'unassigned';
   originalPath: string;
   projectHint?: string;
   content: string;

@@ -110,13 +110,14 @@ describe('public memory CLI', () => {
     for (const cli of ['claude', 'codex', 'antigravity']) {
       const result = sandbox.run(
         ['hook', 'session-start', '--cli', cli],
-        JSON.stringify({ workspace_dir: sandbox.projects[0] }),
+        `\uFEFF${JSON.stringify({ workspace_dir: sandbox.projects[0] })}`,
       );
       expect(result.status).toBe(0);
       const payload = JSON.parse(result.stdout);
       const text =
         cli === 'antigravity' ? payload.systemMessage : payload.hookSpecificOutput.additionalContext;
       expect(text).toContain('Use atomic writes');
+      expect(text).toContain(join(sandbox.memux, 'global', 'topics', 'workflow.md').replaceAll('\\', '/'));
     }
     expect(await readdir(join(sandbox.memux, 'global', 'topics'))).toEqual(['workflow.md']);
   });

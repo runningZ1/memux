@@ -14,6 +14,11 @@ export function normalizePath(path: string): string {
   return path.replaceAll('\\', '/').replace(/^[A-Z](?=:)/, (letter) => letter.toLowerCase());
 }
 
+export function filesystemPath(path: string): string {
+  if (process.platform !== 'win32') return path;
+  return path.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\(?=[a-z]:\\)/i, '');
+}
+
 export function normalizeRemote(remote: string): string {
   const value = remote.trim();
   const scp = /^(?:[^@/:]+@)?([^/:]+):(.+)$/.exec(value);
@@ -43,7 +48,7 @@ function git(cwd: string, args: string[]): string | undefined {
 }
 
 export function resolveProject(cwd: string): ProjectIdentity {
-  const real = realpathSync(cwd);
+  const real = realpathSync(filesystemPath(cwd));
   const gitDirectory = git(real, ['rev-parse', '--show-toplevel']);
   const projectDirectory = gitDirectory ? realpathSync(gitDirectory) : real;
   const origin = gitDirectory ? git(projectDirectory, ['config', '--get', 'remote.origin.url']) : undefined;

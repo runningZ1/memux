@@ -1,8 +1,9 @@
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import TOML from '@iarna/toml';
 import { pathExists, readJson, readText, readToml } from '../core/config-file.js';
 import { MemuxError } from '../core/output.js';
 import type { MemuxPaths } from '../core/paths.js';
+import { filesystemPath } from '../core/project-id.js';
 import type { AdapterOptions, Change, CliAdapter, HealthIssue, NativeMemoryItem } from '../types/adapter.js';
 import {
   assertOwnedPath,
@@ -144,13 +145,22 @@ export class CodexAdapter implements CliAdapter {
   }
 
   async scanNativeMemories(): Promise<NativeMemoryItem[]> {
-    return scanMemories(
+    const roots = ['memories', 'memories_v2'].map((name) => join(this.paths.codex, name));
+    const items = await scanMemories(
       this.id,
-      [
-        { path: join(this.paths.codex, 'memories'), scope: 'global' },
-        { path: join(this.paths.codex, 'memories_v2'), scope: 'global' },
-      ],
+      roots.map((path) => ({ path, scope: 'global' })),
       isNativeMemoryFile,
     );
+    return items.map((item) => {
+      const isRollout = roots.some((root) =>
+        /^rollout_summaries[\\/]/.test(relative(root, item.originalPath)),
+      );
+      const [header = ''] = isRollout ? item.content.split(/\r?\n\r?\n/, 1) : [];
+      const hints = [...header.matchAll(/^cwd:[ \t]*(.+)$/gm)];
+      const recordedCwd = hints.length === 1 ? hints[0]?.[1]?.trim() : undefined;
+      const cwd = recordedCwd ? filesystemPath(recordedCwd) : undefined;
+      const projectHint = cwd && isAbsolute(cwd) ? cwd : undefined;
+      return { ...item, scope: projectHint ? 'project' : 'unassigned', projectHint };
+    });
   }
 }

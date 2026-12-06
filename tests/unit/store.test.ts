@@ -185,7 +185,7 @@ describe('store', () => {
     ).toBe(true);
   });
 
-  it('bounds context with global priority, tokens, Unicode, and a truncation marker', async () => {
+  it('bounds context by characters, tokens, and a truncation marker', async () => {
     await saveMemory(paths, cwd, { ...input, scope: 'global', summary: 'Global preference' });
     await saveMemory(paths, cwd, { ...input, summary: '项目 😀 决策' });
     const full = await readContext(paths, cwd, { brief: true });
@@ -198,6 +198,21 @@ describe('store', () => {
     expect(Buffer.byteLength(tokens.text)).toBeLessThanOrEqual(80);
     expect(full.text).toContain('Project Memory');
     await expect(readContext(paths, cwd, { maxChars: 0 })).rejects.toMatchObject({ exitCode: 2 });
+  });
+
+  it('keeps project memory visible when the global index exceeds the shared budget', async () => {
+    await saveMemory(paths, cwd, { ...input, summary: '项目维护决定' });
+    await initStore(paths);
+    const directory = await scopeDirectory(paths, cwd, 'global');
+    const entries = Array.from({ length: 300 }, () => '- Shared configuration guidance').join('\n');
+    await writeAtomic(join(directory, 'MEMORY.md'), `# Memory\n\n## Entries\n${entries}\n`);
+    const result = await readContext(paths, cwd, { maxChars: 350, maxTokens: 350, maxLines: 13 });
+    expect(result.text).toContain('Global Memory');
+    expect(result.text).toContain('项目维护决定');
+    expect(result.text.length).toBeLessThanOrEqual(350);
+    expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(350);
+    expect(lineCount(result.text)).toBeLessThanOrEqual(13);
+    expect(result.truncated).toBe(true);
   });
 
   it('registers two real repositories sharing an origin under one identity', async () => {

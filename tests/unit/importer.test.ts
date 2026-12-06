@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -22,6 +23,30 @@ async function setup() {
 
 afterEach(async () => {
   for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true });
+});
+
+it('routes Codex rollout summaries by their recorded cwd and leaves mixed summaries unassigned', async () => {
+  const { paths, cwd } = await setup();
+  const other = join(cwd, '..', 'other-project');
+  await mkdir(other);
+  for (const directory of [cwd, other]) execFileSync('git', ['init', '--quiet', directory]);
+  const source = await readFile(resolve('AGENTS.md'), 'utf8');
+  const root = join(paths.codex, 'memories_v2');
+  const rolloutPath = join(root, 'rollout_summaries', 'project.md');
+  const summaryPath = join(root, 'memory_summary.md');
+  const recordedCwd = process.platform === 'win32' ? `\\\\?\\${cwd}` : cwd;
+  await writeAtomic(rolloutPath, `cwd: ${recordedCwd}\n\n${source}`);
+  await writeAtomic(summaryPath, `# Project notes\n\ncwd: ${cwd}\n\n${source}`);
+
+  const preview = await importMemories(paths, other, ['codex'], { dryRun: true });
+  expect(preview.items).toMatchObject([{ originalPath: rolloutPath, scope: 'project', projectHint: cwd }]);
+  expect(preview.warnings.some((warning) => warning.includes(summaryPath))).toBe(true);
+  expect(await pathExists(join(paths.home, 'imports.json'))).toBe(false);
+  expect((await importMemories(paths, other, ['codex'])).imported).toBe(1);
+  expect((await importMemories(paths, other, ['codex'])).skipped).toBe(1);
+  expect((await memoryStats(paths, cwd)).project.topics).toBe(1);
+  expect((await memoryStats(paths, other)).project.topics).toBe(0);
+  expect((await memoryStats(paths, other)).global.topics).toBe(0);
 });
 
 it('previews native Markdown without writes, imports it, then deduplicates exact content', async () => {

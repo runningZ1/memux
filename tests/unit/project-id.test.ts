@@ -34,6 +34,17 @@ describe('project identity', () => {
     expect(resolveProject(nested).projectId).toBe(resolveProject(path).projectId);
   });
 
+  it.skipIf(process.platform !== 'win32')(
+    'resolves an extended Windows path to the same project',
+    async () => {
+      const path = await directory();
+      const nested = join(path, '工作 目录');
+      await mkdir(nested);
+      execFileSync('git', ['init', '--quiet', path]);
+      expect(resolveProject(`\\\\?\\${nested}`)).toEqual(resolveProject(nested));
+    },
+  );
+
   it('resolves directory junctions to a stable identity', async () => {
     const path = await directory();
     const target = join(path, 'source');
