@@ -16,7 +16,9 @@ import {
   planEntry,
   planFile,
   planProjectEntry,
+  planSkill,
   scanMemories,
+  skillHealth,
 } from './shared/files.js';
 import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
 
@@ -24,6 +26,10 @@ export class CodexAdapter implements CliAdapter {
   readonly id = 'codex';
   readonly displayName = 'Codex CLI';
   constructor(private readonly paths: MemuxPaths) {}
+
+  private skillFile(): string {
+    return join(this.paths.codex, 'skills', 'memux', 'SKILL.md');
+  }
 
   async detect() {
     return {
@@ -41,13 +47,20 @@ export class CodexAdapter implements CliAdapter {
     await assertOwnedPath(hookPath, this.paths.codex);
     const config = (await readToml(tomlPath)) ?? {};
     const external = object((await readJson(hookPath)) ?? {}, hookPath);
-    if (config.hooks !== undefined && external.hooks !== undefined) {
+    // Codex 把 /hooks 的信任记录写在 hooks.state 下，它不是钩子定义。
+    const inline =
+      config.hooks !== undefined &&
+      typeof config.hooks === 'object' &&
+      config.hooks !== null &&
+      !Array.isArray(config.hooks) &&
+      Object.keys(config.hooks).some((key) => key !== 'state');
+    if (inline && external.hooks !== undefined) {
       throw new MemuxError(
         'HOOK_SOURCE_CONFLICT',
         'Codex has both inline hooks and hooks.json. Select one source.',
       );
     }
-    return { config, external, tomlPath, hookPath, inline: config.hooks !== undefined };
+    return { config, external, tomlPath, hookPath, inline };
   }
 
   async plan(options: AdapterOptions): Promise<Change[]> {
@@ -71,6 +84,7 @@ export class CodexAdapter implements CliAdapter {
       }
     }
     const changes: Change[] = await planEntry(join(this.paths.codex, 'AGENTS.md'), this.paths.codex);
+    changes.push(...(await planSkill(this.skillFile(), this.paths.codex)));
     if (options.manageProjectFiles && options.projectRoot) {
       changes.push(...(await planProjectEntry(join(options.projectRoot, 'AGENTS.md'), options.projectRoot)));
     }
@@ -103,6 +117,7 @@ export class CodexAdapter implements CliAdapter {
 
   async checkHealth(options: AdapterOptions): Promise<HealthIssue[]> {
     const issues = await entryHealth(join(this.paths.codex, 'AGENTS.md'));
+    issues.push(...(await skillHealth(this.skillFile())));
     const { config, external, inline } = await this.configuration();
     if (await pathExists(join(this.paths.codex, 'AGENTS.override.md'))) {
       issues.push(

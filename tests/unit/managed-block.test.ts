@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { injectTop, removeBlock } from '../../src/core/managed-block.js';
-import { PROTOCOL_BLOCK } from '../../src/templates/protocol-block.js';
+import { renderProtocolBlock } from '../../src/templates/protocol-block.js';
+
+const PROTOCOL_BLOCK = renderProtocolBlock();
 
 describe('managed protocol blocks', () => {
   it('injects into empty input and stays byte-identical on repeated injection', () => {
@@ -25,5 +27,12 @@ describe('managed protocol blocks', () => {
 
   it('fails on incomplete markers without deleting user content', () => {
     expect(() => injectTop('<!-- MEMUX:START version=1 -->\nUser rule', PROTOCOL_BLOCK)).toThrow();
+  });
+
+  it('names memux as the only memory store and keys startup on the injected marker', () => {
+    expect(PROTOCOL_BLOCK).toContain('memux is the only memory store');
+    expect(PROTOCOL_BLOCK).toContain('starts with `# [memux]`');
+    expect(PROTOCOL_BLOCK).toContain('run `memux context --brief` before the first task');
+    expect(PROTOCOL_BLOCK).not.toContain('unless the session hook already supplied it');
   });
 });

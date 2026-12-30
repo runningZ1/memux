@@ -60,10 +60,12 @@ describe('adapter planning and filesystem boundaries', () => {
     if (!claude) throw new Error('Missing Claude adapter.');
     await commit(await claude.plan(options));
     const entryPath = join(paths.claude, 'CLAUDE.md');
-    const entry = await readFile(entryPath, 'utf8');
+    await writeAtomic(entryPath, `用户规则保留在协议块之后\n${await readFile(entryPath, 'utf8')}`);
     const second = await claude.plan({ ...options, installHooks: false });
     await commit(second);
-    expect(await readFile(entryPath, 'utf8')).toBe(entry);
+    const entry = await readFile(entryPath, 'utf8');
+    expect(entry).toContain('用户规则保留在协议块之后');
+    expect(entry).toContain('run `memux context --brief` before the first task');
     const settings = await readJson<{ autoMemoryEnabled: boolean; hooks: object }>(
       join(paths.claude, 'settings.json'),
     );
@@ -214,6 +216,24 @@ describe('adapter planning and filesystem boundaries', () => {
     expect((await codex.checkHealth(options)).some((entry) => entry.code === 'MEMUX_W005')).toBe(true);
   });
 
+  it('treats Codex hook trust state as metadata instead of inline hooks', async () => {
+    const { paths, adapters, options } = await workspace();
+    const codex = adapters.find((adapter) => adapter.id === 'codex');
+    if (!codex) throw new Error('Missing Codex adapter.');
+    await writeAtomic(
+      join(paths.codex, 'config.toml'),
+      "[hooks.state.'C:/hooks.json:session_start:0:0']\nenabled = true\n",
+    );
+    await writeAtomic(join(paths.codex, 'hooks.json'), `${JSON.stringify({ hooks: {} }, null, 2)}\n`);
+    const hooks = (await codex.plan(options)).find(
+      (change) => change.kind === 'file' && change.path === join(paths.codex, 'hooks.json'),
+    );
+    expect(hooks?.kind).toBe('file');
+    if (hooks?.kind === 'file') {
+      expect(String(hooks.content)).toContain('memux hook session-start --cli codex');
+    }
+  });
+
   it('writes Gemini CLI hooks into settings.json and Antigravity hooks into config/hooks.json', async () => {
     const { paths, adapters, options } = await workspace();
     const antigravity = adapters.find((adapter) => adapter.id === 'antigravity');
@@ -256,5 +276,28 @@ describe('adapter planning and filesystem boundaries', () => {
         expect(String(projectChange.content).startsWith('<!-- MEMUX:START')).toBe(true);
       }
     }
+  });
+
+  it('registers the memux skill in every host skills directory', async () => {
+    const { paths, adapters, options } = await workspace();
+    const expected = new Map([
+      ['claude', join(paths.claude, 'skills', 'memux', 'SKILL.md')],
+      ['codex', join(paths.codex, 'skills', 'memux', 'SKILL.md')],
+      ['antigravity', join(paths.antigravity, 'skills', 'memux', 'SKILL.md')],
+      ['pi', join(paths.pi, 'skills', 'memux', 'SKILL.md')],
+      ['omp', join(paths.omp, 'agent', 'skills', 'memux', 'SKILL.md')],
+    ]);
+    for (const adapter of adapters) {
+      const skill = (await adapter.plan(options)).find(
+        (change) => change.kind === 'file' && change.path === expected.get(adapter.id),
+      );
+      expect(skill, adapter.id).toBeDefined();
+      if (skill?.kind === 'file') expect(String(skill.content)).toContain('name: memux');
+    }
+    const claude = adapters[0];
+    if (!claude) throw new Error('Missing Claude adapter.');
+    await commit(await claude.plan(options));
+    await rm(expected.get('claude') as string);
+    expect((await claude.checkHealth(options)).some((entry) => entry.code === 'MEMUX_E008')).toBe(true);
   });
 });

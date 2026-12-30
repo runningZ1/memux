@@ -14,6 +14,7 @@ export async function context(paths: MemuxPaths, options: ContextCommandOptions)
   const data = await readContext(paths, workingDirectory(options), {
     scope: scope(options.scope),
     brief: options.brief,
+    reportState: true,
     maxChars: positiveInteger(options.maxChars),
     maxTokens: positiveInteger(options.maxTokens),
     maxLines: positiveInteger(options.maxLines),

@@ -1,5 +1,6 @@
 import { unimportedNativeMemories } from '../core/importer.js';
 import { adapterHealth } from '../core/lifecycle.js';
+import { memoryConflicts } from '../core/memory-conflicts.js';
 import { type CommandResult, MemuxError } from '../core/output.js';
 import type { MemuxPaths } from '../core/paths.js';
 import { indexIssues, loadConfig } from '../core/store.js';
@@ -29,6 +30,7 @@ export async function doctor(paths: MemuxPaths, options: DoctorCommandOptions): 
   const issues = [
     ...health.issues,
     ...(await indexIssues(paths)).map((issue) => ({ ...issue, level: issue.severity })),
+    ...(await memoryConflicts(paths, workingDirectory(options))),
     ...[...counts].map(([cli, count]) => ({
       level: 'warn' as const,
       code: 'MEMUX_W004',

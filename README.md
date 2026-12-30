@@ -74,7 +74,7 @@ flowchart TD
 
 `MEMORY.md` holds short index entries linking to `topics/*.md`. Topic files contain YAML frontmatter and Markdown details. Global memory is visible across projects. Project memory is selected by a stable project ID derived from the normalized Git origin remote, or the real project path when an origin is unavailable. Git worktrees sharing an origin use the same project memory.
 
-Session injection reads the indexes. Agents can use `memux search` and topic paths to retrieve details, then use `memux save` to update the shared store. The generated `skills/memux/SKILL.md` documents this workflow.
+Session injection reads the indexes. The injected text starts with `# [memux] Memory state` and reports the entry count of each scope, so an empty store arrives as a stated fact. Agents read the listed topic files, use `memux search` for related entries, and write with `memux save`. Each adapter installs the same skill at `skills/memux/SKILL.md` under its configuration directory, and the managed instruction block holds the rules that skill describes.
 
 ```text
 ~/.memux/
@@ -105,6 +105,8 @@ Session injection reads the indexes. Agents can use `memux search` and topic pat
 | `pi` | `~/.pi/agent/AGENTS.md` | `extensions/memux.ts` | Reports conflicting memory extensions and `APPEND_SYSTEM.md`. Resolves encoded project directories from session records. |
 | `omp` | `~/.omp/agent/AGENTS.md` | `extensions/memux.ts` | Sets `~/.omp/agent/config.yml` `memory.backend` to `off` and `autolearn.enabled` to `false`, preserving YAML comments. Resolves encoded project directories from session records. Reports conflicting extensions and `RULES.md`. |
 
+Skill files are written to `~/.claude/skills/memux/SKILL.md`, `~/.codex/skills/memux/SKILL.md`, `~/.gemini/skills/memux/SKILL.md`, `~/.pi/agent/skills/memux/SKILL.md`, and `~/.omp/agent/skills/memux/SKILL.md`.
+
 ## Commands
 
 Every command supports `--json`, `--brief`, and `--cwd`. Hook output follows the calling host's protocol.
@@ -114,10 +116,10 @@ Every command supports `--json`, `--brief`, and `--cwd`. Hook output follows the
 | `init` | Creates the store, default configuration, indexes, and shared skill. Repeated initialization preserves existing content. |
 | `takeover [cli...]` | Backs up and manages selected hosts, or all detected hosts. Supports `--dry-run`, `--no-hooks`, `--symlink`, and `--project`. |
 | `eject [cli...]` | Restores selected hosts from their original snapshots. Supports `--all`, `--project`, and `--dry-run`. |
-| `import [cli...]` | Imports native memory with content-hash deduplication. Supports `--dry-run`, `--scope global\|project`, and `--redact`. |
-| `doctor` | Checks initialization, managed blocks, native-memory settings, hooks, links, index limits, and conflicts. `--fix` repairs supported adapter issues. |
+| `import [cli...]` | Imports native memory with content-hash deduplication. Supports `--dry-run`, `--scope global\|project`, `--redact`, and `--archive`. |
+| `doctor` | Checks initialization, managed blocks, native-memory settings, hooks, skill files, links, index limits, project memory documents, and MCP memory servers. `--fix` repairs supported adapter issues. |
 | `status` | Shows the selected project ID, adapter state, and memory counts. |
-| `context` | Reads global and project indexes. Supports `--scope global\|project\|all`, `--brief`, `--max-chars`, `--max-tokens`, and `--max-lines`. |
+| `context` | Reads global and project indexes and starts with `# [memux] Memory state`. Supports `--scope global\|project\|all`, `--brief`, `--max-chars`, `--max-tokens`, and `--max-lines`. |
 | `search <query>` | Searches Chinese and English memory text with weighted BM25 scoring. Supports `--scope` and `--limit` (default 10). |
 | `save` | Appends topic details, merges tags, and updates the index. Requires `--scope`, `--topic`, `--summary`, and exactly one of `--content` or `--stdin`. |
 | `hook <event> --cli <id>` | Handles `session-start`. `--host antigravity\|gemini` selects the Antigravity or Gemini CLI output format. Internal errors are reported to stderr and return exit code 0. |
@@ -136,7 +138,7 @@ memux open --scope project
 
 Topic names normalize to kebab-case. Summaries are single-line text with a 200-character limit. Repeated normalized index entries for the same topic are deduplicated. Indexes warn above 150 lines, issue a stronger warning above 200 lines, and warn when the index exceeds the 25000-byte Claude Code load limit.
 
-Context output reserves space for project memory when both indexes exceed the shared budget. Empty indexes produce empty text. The default injection budget is 6000 characters and 200 lines, and both limits can be changed in `config.json`.
+Context output reserves space for project memory when both indexes exceed the shared budget, and the state line counts against that budget. Empty indexes produce the state line alone. The default injection budget is 6000 characters and 200 lines, and both limits can be changed in `config.json`.
 
 ### Import native history
 
@@ -146,7 +148,7 @@ memux import claude --scope project
 memux import --redact
 ```
 
-Imports scan native memory on demand, detect sensitive content, and record content hashes to avoid repeated imports. Codex rollout summaries in `memories/` and `memories_v2/` use their recorded working directory to select the project. Other Codex records, including aggregate summaries, extension notes, and journals, require an explicit scope. Use `--dry-run` to review routing before writing. Gemini imports read `projects.json`. Pi and OMP imports read session records when an encoded directory does not decode to an existing path. `--scope project` explicitly selects the current project. Native project memories with unresolved project locations produce warnings and are skipped until a destination is supplied.
+Imports scan native memory on demand, detect sensitive content, and record content hashes to avoid repeated imports. One host import writes a single `imported-<host>` topic per scope with one index entry, so a large native tree adds one line to `MEMORY.md`. Codex rollout summaries in `memories/` and `memories_v2/` use their recorded working directory to select the project. Other Codex records, including aggregate summaries, extension notes, and journals, require an explicit scope. Use `--dry-run` to review routing before writing. Gemini imports read `projects.json`. Pi and OMP imports read session records when an encoded directory does not decode to an existing path. `--scope project` explicitly selects the current project. Native project memories whose recorded project directory no longer resolves are reported and skipped; `--archive` moves those files into `imported-<host>-archive` in global memory.
 
 ### Restore original host files
 
@@ -183,7 +185,7 @@ Errors include an `error` object with `code` and `message`. Doctor includes its 
 | `3` | Sensitive content blocked |
 | `4` | Doctor found at least one error |
 
-Claude and Codex hooks emit `hookSpecificOutput.additionalContext`. Antigravity emits `systemMessage`; the Gemini CLI hook emits `hookSpecificOutput.additionalContext`. Empty or failed hooks emit `{}` with exit code 0. Pi and OMP extensions load context through `before_agent_start` and keep host startup available when context loading fails.
+Claude and Codex hooks emit `hookSpecificOutput.additionalContext`. Antigravity emits `inject_steps` with one `system_message` step, and the Gemini CLI hook emits `hookSpecificOutput.additionalContext`. Empty or failed hooks emit `{}` with exit code 0. Pi and OMP extensions load context through `before_agent_start` and keep host startup available when context loading fails.
 
 ## Environment variables
 

@@ -1,25 +1,28 @@
 export const SKILL_MD = `---
 name: memux
-description: Read shared coding preferences and project decisions at session start, search prior troubleshooting and architecture knowledge, and save durable knowledge learned during a coding task.
+description: Shared coding memory for coding agent CLIs: read the injected index, search topic files, and save durable facts with the memux command.
 ---
 
 # memux
 
-## Read memory
+The \`## Shared memory\` block in the host instruction file holds the rules. This skill lists the command forms those rules use.
 
-Run \`memux context --brief\` at the beginning of a session. The command resolves the current project and includes global preferences and project memory. Use \`--cwd <path>\` when the session directory differs from the shell directory.
+## Read
 
-When a task depends on earlier decisions, architecture, or troubleshooting, run \`memux search "<keywords>" --json\`. Open the returned file at its reported line to read the relevant details. Search supports English identifiers and Chinese keywords.
+- \`memux context --brief\` prints the same index the session start hook injects.
+- \`memux search "<keywords>" --json\` returns the path and line of matching topic files. Read the file at that line.
+- Search accepts English identifiers and Chinese keywords.
 
-## Save memory
+## Save
 
-Save durable preferences, verified project decisions, and solutions with enough detail to apply them again. Choose \`global\` for cross-project preferences and \`project\` for repository-specific knowledge.
+- \`memux save --scope global --topic preferences --summary "summary" --content "details"\` for cross-project preferences.
+- \`memux save --scope project --topic decisions --summary "summary" --content "details"\` for repository knowledge.
+- Topics use lowercase kebab-case. \`--stdin\` reads multiline details, \`--tags a,b\` adds searchable tags, and \`--source <cli>\` records the calling agent.
+- Sensitive content blocks writing by default. Remove the secret or pass \`--redact\` to replace the values.
 
-Run \`memux save --scope project --topic architecture --summary "A concise decision" --content "The decision, rationale, and relevant files"\`. Topics use lowercase kebab-case. Use \`--stdin\` for multiline details and \`--tags a,b\` for searchable tags. Use \`--source\` with the current CLI identifier when known.
+## Maintain
 
-A successful save appends topic details and updates the index. Sensitive content blocks writing by default. Remove credentials from the content or use \`--redact\` to replace sensitive values before saving. Store references to credential locations when needed.
-
-## Maintain memory
-
-When a save reports index line warnings, review the affected \`MEMORY.md\` and consolidate its summaries while retaining the linked topic details. Run \`memux prune --days 90 --dry-run\` to list stale or duplicate candidates for review.
+- A save appends the details to \`topics/<topic>.md\` and adds one index entry to \`MEMORY.md\`.
+- When a save reports an index warning, consolidate the summaries in \`MEMORY.md\` and keep the topic details.
+- \`memux prune --days 90 --dry-run\` lists stale or duplicate topics for review.
 `;

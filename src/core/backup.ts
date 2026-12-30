@@ -105,11 +105,17 @@ function validOriginal(paths: MemuxPaths, cli: AdapterId, path: string, projectR
   }
   if (!inside(paths[cli], path)) fail(`Unapproved original path: ${path}`);
   const allowed: Record<AdapterId, string[]> = {
-    claude: ['CLAUDE.md', 'settings.json'],
-    codex: ['AGENTS.md', 'config.toml', 'hooks.json'],
-    antigravity: ['AGENTS.md', 'GEMINI.md', 'settings.json', 'config/hooks.json'],
-    pi: ['AGENTS.md', 'extensions/memux.ts'],
-    omp: ['agent/AGENTS.md', 'agent/extensions/memux.ts', 'agent/config.yml', 'config.yml'],
+    claude: ['CLAUDE.md', 'settings.json', 'skills/memux/SKILL.md'],
+    codex: ['AGENTS.md', 'config.toml', 'hooks.json', 'skills/memux/SKILL.md'],
+    antigravity: ['AGENTS.md', 'GEMINI.md', 'settings.json', 'config/hooks.json', 'skills/memux/SKILL.md'],
+    pi: ['AGENTS.md', 'extensions/memux.ts', 'skills/memux/SKILL.md'],
+    omp: [
+      'agent/AGENTS.md',
+      'agent/extensions/memux.ts',
+      'agent/config.yml',
+      'config.yml',
+      'agent/skills/memux/SKILL.md',
+    ],
   };
   const hostRelative = relative(paths[cli], path).split(sep).join('/');
   if (

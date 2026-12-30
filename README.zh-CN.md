@@ -63,7 +63,9 @@ memux doctor
 
 两种范围都用 `MEMORY.md` 保存索引，用 `topics/*.md` 保存详细内容。项目通常按 Git `origin` 地址识别。共享同一 `origin` 的 Git 工作树使用同一份项目记忆。没有 `origin` 时按项目的实际路径识别。默认存储目录是 `~/.memux`，可通过 `MEMUX_HOME` 指定其他绝对路径。
 
-会话启动时，钩子或扩展读取记忆索引。编程助手可以用 `memux search` 检索详细内容，再用 `memux save` 保存新的决策。
+会话启动时，钩子或扩展读取记忆索引，注入内容以 `# [memux] Memory state` 开头并写明全局和各自项目的条目数量，记忆库为空时会明确说明没有已保存的记忆。编程助手按索引读取主题文件，用 `memux search` 检索相关条目，用 `memux save` 保存新的决策。
+
+规则只写在工具指令文件顶部的 `## Shared memory` 协议块里，说明 memux 是本机唯一的记忆存储、其他记忆入口的事实如何迁入、以及没有记录时如何回答。各工具还会安装同一份技能文件 `skills/memux/SKILL.md`，位置分别是 `~/.claude/skills/memux/SKILL.md`、`~/.codex/skills/memux/SKILL.md`、`~/.gemini/skills/memux/SKILL.md`、`~/.pi/agent/skills/memux/SKILL.md` 和 `~/.omp/agent/skills/memux/SKILL.md`。
 
 ## 支持的工具
 
@@ -84,16 +86,17 @@ memux doctor
 | `memux init` | 初始化存储目录、记忆索引和共享技能 |
 | `memux takeover <工具> --dry-run` | 预览接入变更 |
 | `memux import <工具> --dry-run` | 预览从工具原生记忆导入的内容和归属 |
+| `memux import --archive` | 把项目目录已经不存在的原生记忆归档到全局记忆 |
 | `memux save --help` | 查看保存记忆所需的范围、主题、摘要与正文参数 |
 | `memux search "查询词"` | 搜索中英文记忆 |
-| `memux context --brief` | 读取全局和当前项目的记忆索引 |
+| `memux context --brief` | 读取全局和当前项目的记忆索引与条目数量 |
 | `memux open --scope project` | 打印项目记忆目录 |
 | `memux status` | 查看当前项目、已接入工具及记忆数量 |
-| `memux doctor` | 检查存储和工具配置 |
+| `memux doctor` | 检查存储、工具配置、技能文件、项目记忆文档和记忆类 MCP 服务 |
 | `memux prune --scope project` | 列出值得检查的过期或重复主题 |
 | `memux eject <工具>` | 从备份恢复工具配置 |
 
-原生记忆导入会按内容去重。保存和导入都会检查凭据等敏感内容，默认阻止写入命中的内容。可用 `--redact` 在写入前替换命中的值。完整选项和退出码见[英文命令参考](README.md#commands)。
+原生记忆导入会按内容去重，同一工具在同一范围只生成一个 `imported-<工具>` 主题和一条索引记录。项目目录已经不存在、无法判定归属的原生记忆默认只给出提示，用 `memux import --archive` 可以把它们归档到全局记忆的 `imported-<工具>-archive` 主题。保存和导入都会检查凭据等敏感内容，默认阻止写入命中的内容。可用 `--redact` 在写入前替换命中的值。完整选项和退出码见[英文命令参考](README.md#commands)。
 
 ## 恢复工具配置
 

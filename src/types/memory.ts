@@ -28,6 +28,7 @@ export interface ContextOptions {
   scope?: Scope;
   brief?: boolean;
   absoluteTopicPaths?: boolean;
+  reportState?: boolean;
   maxChars?: number;
   maxTokens?: number;
   maxLines?: number;

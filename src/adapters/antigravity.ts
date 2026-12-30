@@ -14,7 +14,9 @@ import {
   planEntry,
   planFile,
   planProjectEntry,
+  planSkill,
   scanMemories,
+  skillHealth,
 } from './shared/files.js';
 import { geminiProjects } from './shared/gemini-projects.js';
 import {
@@ -33,6 +35,10 @@ export class AntigravityAdapter implements CliAdapter {
     const agents = join(this.paths.antigravity, 'AGENTS.md');
     const gemini = join(this.paths.antigravity, 'GEMINI.md');
     return !(await pathExists(agents)) && (await pathExists(gemini)) ? gemini : agents;
+  }
+
+  private skillFile(): string {
+    return join(this.paths.antigravity, 'skills', 'memux', 'SKILL.md');
   }
 
   private async settings(): Promise<Record<string, unknown>> {
@@ -77,6 +83,7 @@ export class AntigravityAdapter implements CliAdapter {
     const settings = await this.settings();
     const mergedSettings = mergeGeminiHook(settings, options.installHooks);
     const changes = await planEntry(await this.entryFile(), this.paths.antigravity);
+    changes.push(...(await planSkill(this.skillFile(), this.paths.antigravity)));
     if (options.manageProjectFiles && options.projectRoot) {
       const projectroot = options.projectRoot;
       const agents = join(projectroot, 'AGENTS.md');
@@ -103,6 +110,7 @@ export class AntigravityAdapter implements CliAdapter {
 
   async checkHealth(options: AdapterOptions): Promise<HealthIssue[]> {
     const issues = await entryHealth(await this.entryFile());
+    issues.push(...(await skillHealth(this.skillFile())));
     const hooksPath = join(this.paths.antigravity, 'config', 'hooks.json');
     const hooks = object((await readJson(hooksPath)) ?? {}, hooksPath);
     if (options.installHooks && !hasAntigravityHook(hooks, this.id)) {

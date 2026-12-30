@@ -6,5 +6,5 @@ export interface SessionStartInput {
 
 export type SessionStartOutput =
   | { hookSpecificOutput: { hookEventName: 'SessionStart'; additionalContext: string } }
-  | { systemMessage: string }
+  | { inject_steps: { system_message: { system_message: string } }[] }
   | Record<string, never>;

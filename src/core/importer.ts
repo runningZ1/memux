@@ -44,24 +44,37 @@ export async function importMemories(
   paths: MemuxPaths,
   cwd: string,
   ids: AdapterId[],
-  options: { dryRun?: boolean; scope?: MemoryScope; redact?: boolean } = {},
+  options: { dryRun?: boolean; scope?: MemoryScope; redact?: boolean; archive?: boolean } = {},
 ): Promise<{ imported: number; skipped: number; items: ImportRecord[]; warnings: string[] }> {
   const config = await loadConfig(paths);
   const warnings: string[] = [];
-  const candidates: { item: NativeMemoryItem; cwd: string; scope: MemoryScope; hash: string }[] = [];
+  const candidates: {
+    item: NativeMemoryItem;
+    cwd: string;
+    scope: MemoryScope;
+    archive?: boolean;
+    hash: string;
+  }[] = [];
   for (const adapter of createAdapters(paths).filter((entry) => ids.length === 0 || ids.includes(entry.id))) {
     for (const item of await adapter.scanNativeMemories()) {
       const scope = options.scope ?? item.scope;
-      if (scope === 'unassigned') {
+      const resolvedScope: MemoryScope = scope === 'unassigned' ? 'global' : scope;
+      const projectCwd = projectLocation(item, cwd, options.scope);
+      const resolvable =
+        scope !== 'unassigned' &&
+        projectCwd !== undefined &&
+        (await pathExists(projectCwd)) &&
+        (await stat(projectCwd)).isDirectory();
+      if (!resolvable && !options.archive) {
         warnings.push(
-          `Unassigned memory ${item.originalPath}; review it before importing with an explicit scope.`,
+          scope === 'unassigned'
+            ? `Unassigned memory ${item.originalPath}; review it before importing with an explicit scope.`
+            : `Cannot resolve project directory for ${item.originalPath}.`,
         );
         continue;
       }
-      const projectCwd = projectLocation(item, cwd, options.scope);
-      if (!projectCwd || !(await pathExists(projectCwd)) || !(await stat(projectCwd)).isDirectory()) {
-        warnings.push(`Cannot resolve project directory for ${item.originalPath}.`);
-        continue;
+      if (!resolvable) {
+        warnings.push(`Archived memory ${item.originalPath}; its project directory no longer resolves.`);
       }
       if (
         config.redaction.enabled &&
@@ -73,21 +86,40 @@ export async function importMemories(
       }
       candidates.push({
         item,
-        cwd: projectCwd,
-        scope,
+        cwd: resolvable && projectCwd ? projectCwd : cwd,
+        scope: resolvable ? resolvedScope : 'global',
+        ...(resolvable ? {} : { archive: true }),
         hash: contentHash(item.content),
       });
     }
   }
   const processCandidates = async () => {
-    const items: ImportRecord[] = [];
     const ledgerPath = join(paths.home, 'imports.json');
-    const previewLedger = (await readJson<ImportLedger>(ledgerPath)) ?? { version: 1, hashes: {} };
-    validateLedger(previewLedger);
+    const readLedger = async (): Promise<ImportLedger> => {
+      const ledger = (await readJson<ImportLedger>(ledgerPath)) ?? { version: 1, hashes: {} };
+      validateLedger(ledger);
+      return ledger;
+    };
+    // 同一来源的文件聚合到一个主题，索引只增加一条记录。
+    const ledger = await readLedger();
+    const items: ImportRecord[] = [];
     const planned = new Set<string>();
+    const groups = new Map<
+      string,
+      {
+        cli: AdapterId;
+        cwd: string;
+        scope: MemoryScope;
+        archive: boolean;
+        pending: { content: string; originalPath: string; key: string; record: ImportRecord }[];
+      }
+    >();
     for (const candidate of candidates) {
       const { item, hash, scope } = candidate;
-      const topic = `import-${hash.slice(0, 12)}`;
+      const archive = candidate.archive === true;
+      const topic = `imported-${item.sourceCli}${archive ? '-archive' : ''}`;
+      const projectId = scope === 'project' ? resolveProject(candidate.cwd).projectId : '';
+      const key = `${scope}:${projectId}:${hash}`;
       const record: ImportRecord = {
         sourceCli: item.sourceCli,
         originalPath: item.originalPath,
@@ -96,44 +128,53 @@ export async function importMemories(
         status: 'planned',
         projectHint: item.projectHint,
       };
-      const key = `${scope}:${scope === 'project' ? resolveProject(candidate.cwd).projectId : ''}:${hash}`;
-      const ledger = options.dryRun
-        ? previewLedger
-        : ((await readJson<ImportLedger>(ledgerPath)) ?? { version: 1, hashes: {} });
-      validateLedger(ledger);
+      items.push(record);
       const prior = ledger.hashes[key];
-      const destination = join(
-        paths.home,
-        scope === 'global' ? 'global' : join('projects', resolveProject(candidate.cwd).projectId),
-        'topics',
-        `${topic}.md`,
-      );
-      if (
-        planned.has(key) ||
-        (prior && (await pathExists(prior.topicPath))) ||
-        (await pathExists(destination))
-      ) {
+      if (planned.has(key) || (prior && (await pathExists(prior.topicPath)))) {
         record.status = 'skipped';
-      } else if (!options.dryRun) {
-        const result = await saveMemory(paths, candidate.cwd, {
-          scope,
-          topic,
-          summary: `Imported ${item.sourceCli} memory ${hash.slice(0, 12)}`,
-          content: item.content,
-          source: item.sourceCli,
-          redact: options.redact,
-        });
-        await withLock(paths.home, async () => {
-          const current = (await readJson<ImportLedger>(ledgerPath)) ?? { version: 1, hashes: {} };
-          validateLedger(current);
-          current.hashes[key] = { topicPath: result.topicPath };
-          await writeJson(ledgerPath, current);
-        });
-        record.status = 'imported';
-        warnings.push(...result.warnings);
+        continue;
       }
       planned.add(key);
-      items.push(record);
+      const groupKey = `${scope}:${projectId}:${item.sourceCli}:${archive ? 'archive' : 'live'}`;
+      const group = groups.get(groupKey) ?? {
+        cli: item.sourceCli,
+        cwd: candidate.cwd,
+        scope,
+        archive,
+        pending: [],
+      };
+      group.pending.push({
+        content: item.content.trim(),
+        originalPath: item.originalPath,
+        key,
+        record,
+      });
+      groups.set(groupKey, group);
+    }
+    if (!options.dryRun) {
+      for (const group of groups.values()) {
+        const result = await saveMemory(paths, group.cwd, {
+          scope: group.scope,
+          topic: `imported-${group.cli}${group.archive ? '-archive' : ''}`,
+          summary: group.archive
+            ? `Archived ${group.pending.length} ${group.cli} native memory files from unresolved projects`
+            : `Imported ${group.pending.length} ${group.cli} native memory files`,
+          content: group.pending
+            .map((entry) => `## ${entry.originalPath.replaceAll('\\', '/')}\n\n${entry.content}\n`)
+            .join('\n'),
+          source: group.cli,
+          redact: options.redact,
+        });
+        warnings.push(...result.warnings);
+        await withLock(paths.home, async () => {
+          const current = await readLedger();
+          for (const entry of group.pending) {
+            current.hashes[entry.key] = { topicPath: result.topicPath };
+          }
+          await writeJson(ledgerPath, current);
+        });
+        for (const entry of group.pending) entry.record.status = 'imported';
+      }
     }
     return {
       imported: items.filter((item) => item.status === 'imported').length,

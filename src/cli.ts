@@ -61,6 +61,7 @@ export function createProgram(): Command {
     .option('--dry-run', 'preview imports without writing files')
     .option('--scope <scope>', 'select global or current project destination')
     .option('--redact', 'replace sensitive information before writing')
+    .option('--archive', 'import native memory with unresolved projects into a global archive topic')
     .action(async (ids: string[], _options, command: Command) =>
       execute(command, () => importCommand(getPaths(), ids, command.optsWithGlobals())),
     );

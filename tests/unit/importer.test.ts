@@ -95,7 +95,25 @@ it('imports OMP memories and rollout summaries while skipping skills', async () 
   expect((await importMemories(paths, cwd, ['omp'])).warnings).toHaveLength(2);
   const imported = await importMemories(paths, cwd, ['omp'], { scope: 'project' });
   expect(imported.imported).toBe(2);
-  expect((await memoryStats(paths, cwd)).project.topics).toBe(2);
+  expect((await memoryStats(paths, cwd)).project.topics).toBe(1);
+});
+
+it('groups one host import into a single topic and index entry', async () => {
+  const { paths, cwd } = await setup();
+  for (const name of ['MEMORY.md', 'rollout_summaries/session.md', 'daily-journal/day.md']) {
+    await writeAtomic(join(paths.codex, 'memories_v2', name), `# ${name}\n\nfact ${name}\n`);
+  }
+  const imported = await importMemories(paths, cwd, ['codex'], { scope: 'global' });
+  expect(imported.imported).toBe(3);
+  const stats = await memoryStats(paths, cwd);
+  expect(stats.global.topics).toBe(1);
+  expect(stats.global.entries).toBe(1);
+  const topic = await readFile(join(paths.home, 'global', 'topics', 'imported-codex.md'), 'utf8');
+  expect(topic).toContain('fact daily-journal/day.md');
+  expect(topic).toContain('fact rollout_summaries/session.md');
+  const more = await importMemories(paths, cwd, ['codex'], { scope: 'global' });
+  expect(more.imported).toBe(0);
+  expect(more.skipped).toBe(3);
 });
 
 it('limits Codex imports to memory files and rollout summaries', async () => {
@@ -126,6 +144,24 @@ it('requires an explicit destination for unresolved native project memory', asyn
   expect((await importMemories(paths, cwd, ['claude'], { scope: 'project' })).imported).toBe(1);
   expect((await memoryStats(paths, cwd)).project.topics).toBe(1);
   expect((await memoryStats(paths, cwd)).global.topics).toBe(0);
+});
+
+it('archives native memory with unresolved projects when requested', async () => {
+  const { paths, cwd } = await setup();
+  await writeAtomic(
+    join(paths.claude, 'projects', 'gone', 'memory', 'MEMORY.md'),
+    '# Lost project\n\nRecording from a removed directory.\n',
+  );
+  const gated = await importMemories(paths, cwd, ['claude']);
+  expect(gated.imported).toBe(0);
+  expect(gated.warnings).toHaveLength(1);
+  const archived = await importMemories(paths, cwd, ['claude'], { archive: true });
+  expect(archived.imported).toBe(1);
+  const stats = await memoryStats(paths, cwd);
+  expect(stats.global.topics).toBe(1);
+  expect(stats.project.topics).toBe(0);
+  const topic = await readFile(join(paths.home, 'global', 'topics', 'imported-claude-archive.md'), 'utf8');
+  expect(topic).toContain('Recording from a removed directory.');
 });
 
 it('imports Codex memories_v2 entries and excludes skills and workspace diffs', async () => {

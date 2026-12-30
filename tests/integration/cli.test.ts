@@ -35,7 +35,9 @@ describe('public memory CLI', () => {
     json(['init']);
     expect(await readFile(join(sandbox.memux, 'config.json'), 'utf8')).toBe(config);
     expect(await readFile(join(sandbox.memux, 'skills', 'memux', 'SKILL.md'), 'utf8')).toContain('memux');
-    expect(sandbox.run(['context']).stdout).toBe('');
+    const empty = sandbox.run(['context']).stdout;
+    expect(empty.startsWith('# [memux] Memory state')).toBe(true);
+    expect(empty).toContain('No memory is saved');
   });
 
   it('routes global and isolated project memory through public commands', async () => {
@@ -115,7 +117,9 @@ describe('public memory CLI', () => {
       expect(result.status).toBe(0);
       const payload = JSON.parse(result.stdout);
       const text =
-        cli === 'antigravity' ? payload.systemMessage : payload.hookSpecificOutput.additionalContext;
+        cli === 'antigravity'
+          ? payload.inject_steps[0].system_message.system_message
+          : payload.hookSpecificOutput.additionalContext;
       expect(text).toContain('Use atomic writes');
       expect(text).toContain(join(sandbox.memux, 'global', 'topics', 'workflow.md').replaceAll('\\', '/'));
     }

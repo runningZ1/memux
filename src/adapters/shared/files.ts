@@ -3,7 +3,8 @@ import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { pathExists, readText } from '../../core/config-file.js';
 import { hasManagedBlock, injectTop, isManagedBlockAtTop } from '../../core/managed-block.js';
 import { MemuxError } from '../../core/output.js';
-import { PROTOCOL_BLOCK } from '../../templates/protocol-block.js';
+import { renderProtocolBlock } from '../../templates/protocol-block.js';
+import { SKILL_MD } from '../../templates/skill-md.js';
 import type { Change, HealthIssue, NativeMemoryItem } from '../../types/adapter.js';
 import type { AdapterId } from '../../types/config.js';
 
@@ -39,13 +40,13 @@ export async function planFile(path: string, content: string, configDir: string)
 export async function planEntry(path: string, configDir: string): Promise<Change[]> {
   await assertOwnedPath(path, configDir);
   const text = (await readText(path)) ?? '';
-  return planFile(path, injectTop(text, PROTOCOL_BLOCK), configDir);
+  return planFile(path, injectTop(text, renderProtocolBlock()), configDir);
 }
 
 export async function planProjectEntry(path: string, projectRoot: string): Promise<Change[]> {
   await assertOwnedPath(path, projectRoot);
   const text = (await readText(path)) ?? '';
-  return planFile(path, injectTop(text, PROTOCOL_BLOCK), projectRoot);
+  return planFile(path, injectTop(text, renderProtocolBlock()), projectRoot);
 }
 
 export async function entryHealth(path: string): Promise<HealthIssue[]> {
@@ -53,9 +54,19 @@ export async function entryHealth(path: string): Promise<HealthIssue[]> {
   if (!hasManagedBlock(text)) return [issue('MEMUX_E002', `Missing protocol in ${path}.`)];
   if (!isManagedBlockAtTop(text))
     return [issue('MEMUX_E003', `Protocol must appear once at the top of ${path}.`)];
-  if (injectTop(text, PROTOCOL_BLOCK) !== text)
+  if (injectTop(text, renderProtocolBlock()) !== text)
     return [issue('MEMUX_E003', `Protocol is outdated in ${path}.`)];
   return [];
+}
+
+export async function planSkill(skillPath: string, configDir: string): Promise<Change[]> {
+  await assertOwnedPath(skillPath, configDir);
+  return planFile(skillPath, SKILL_MD, configDir);
+}
+
+export async function skillHealth(skillPath: string): Promise<HealthIssue[]> {
+  if ((await readText(skillPath)) === SKILL_MD) return [];
+  return [issue('MEMUX_E008', `Missing or outdated memux skill at ${skillPath}.`)];
 }
 
 export function issue(code: string, message: string, fixHint = 'Run memux doctor --fix.'): HealthIssue {

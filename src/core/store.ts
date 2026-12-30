@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, stat } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import matter from 'gray-matter';
 import { parse, stringify } from 'yaml';
 import { SKILL_MD } from '../templates/skill-md.js';
@@ -454,45 +454,30 @@ function clipContext(text: string, budget: ReturnType<typeof contextBudget>): st
   return lineBounded.slice(0, chars).trimEnd();
 }
 
-export async function readContext(
-  paths: MemuxPaths,
-  cwd: string,
-  options: ContextOptions = {},
-): Promise<ContextResult> {
-  const config = existsSync(join(paths.home, 'config.json')) ? await loadConfig(paths) : defaultConfig();
-  const budget = {
-    chars: positiveInteger(options.maxChars ?? config.limits.hookMaxChars, 'maxChars'),
-    lines: positiveInteger(options.maxLines ?? config.limits.hookMaxLines, 'maxLines'),
-    bytes:
-      options.maxTokens === undefined
-        ? Number.POSITIVE_INFINITY
-        : positiveInteger(options.maxTokens, 'maxTokens'),
-  };
-  // 以每个 UTF-8 字节计一个 token 提供保守上限，无需绑定具体模型。
-  const sections: string[] = [];
-  let projectId: string | undefined;
-  for (const selected of memoryScopes(options.scope)) {
-    const directory = await scopeDirectory(paths, cwd, selected);
-    const raw = await readText(join(directory, 'MEMORY.md'));
-    if (raw === undefined) continue;
-    let body = parseMemory(raw).body.trim().replace(/\r\n/g, '\n');
-    if (!body.replace(/^#{1,6}\s+.*$/gm, '').trim()) continue;
-    if (options.brief) {
-      body = body.replace(/\r\n/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
-    }
-    if (options.absoluteTopicPaths) {
-      body = body.replace(
-        /\[topics\/([a-z0-9]+(?:-[a-z0-9]+)*\.md)\]\(topics\/\1\)/g,
-        (_link, name: string) => `\`${join(directory, 'topics', name).replaceAll('\\', '/')}\``,
-      );
-    }
-    if (selected === 'project') projectId = basename(directory);
-    const heading = selected === 'global' ? 'Global Memory' : `Project Memory (${projectId})`;
-    sections.push(`# [memux] ${heading}\n${body}`);
-  }
+function entryCount(body: string): number {
+  return body.split(/\r?\n/).filter((line) => /^\s*[-*+]\s+/.test(line)).length;
+}
+
+// 钩子必须给出确定状态，模型才能区分“没有记忆”和“没有注入”。
+function memoryState(scope: Scope, entries: Map<MemoryScope, number>, projectId: string | undefined): string {
+  const counts: string[] = [];
+  if (scope !== 'project') counts.push(`Global memory: ${entries.get('global') ?? 0} entries.`);
+  if (scope !== 'global')
+    counts.push(`Project memory (${projectId ?? 'unknown'}): ${entries.get('project') ?? 0} entries.`);
+  const total = [...entries.values()].reduce((sum, count) => sum + count, 0);
+  const body =
+    total === 0
+      ? 'No memory is saved for this machine or this project. Answer from the conversation and the repository, and state that no memory is saved when the user asks about memory.'
+      : `${counts.join(' ')} Read the topic files listed below when a task depends on them.`;
+  return `# [memux] Memory state\n${body}`;
+}
+
+function clipSections(
+  sections: string[],
+  budget: ReturnType<typeof contextBudget>,
+): { text: string; truncated: boolean } {
   const content = sections.join('\n\n');
-  const result = { ...(projectId ? { projectId } : {}) };
-  if (clipContext(content, budget) === content) return { ...result, text: content, truncated: false };
+  if (clipContext(content, budget) === content) return { text: content, truncated: false };
 
   const marker = '[memux: truncated]';
   const fitsMarker =
@@ -523,7 +508,57 @@ export async function readContext(
       if (projectPart) text = `${globalPart}\n\n${projectPart}`;
     }
   }
-  return { ...result, text: fitsMarker && text ? `${text}\n${marker}` : text, truncated: true };
+  return { text: fitsMarker && text ? `${text}\n${marker}` : text, truncated: true };
+}
+
+export async function readContext(
+  paths: MemuxPaths,
+  cwd: string,
+  options: ContextOptions = {},
+): Promise<ContextResult> {
+  const config = existsSync(join(paths.home, 'config.json')) ? await loadConfig(paths) : defaultConfig();
+  const budget = {
+    chars: positiveInteger(options.maxChars ?? config.limits.hookMaxChars, 'maxChars'),
+    lines: positiveInteger(options.maxLines ?? config.limits.hookMaxLines, 'maxLines'),
+    bytes:
+      options.maxTokens === undefined
+        ? Number.POSITIVE_INFINITY
+        : positiveInteger(options.maxTokens, 'maxTokens'),
+  };
+  // 以每个 UTF-8 字节计一个 token 提供保守上限，无需绑定具体模型。
+  const scopes = memoryScopes(options.scope);
+  const projectId = scopes.includes('project') ? resolveProject(cwd).projectId : undefined;
+  const entries = new Map<MemoryScope, number>(scopes.map((selected) => [selected, 0]));
+  const sections: string[] = [];
+  for (const selected of scopes) {
+    const directory = await scopeDirectory(paths, cwd, selected);
+    const raw = await readText(join(directory, 'MEMORY.md'));
+    if (raw === undefined) continue;
+    let body = parseMemory(raw).body.trim().replace(/\r\n/g, '\n');
+    if (!body.replace(/^#{1,6}\s+.*$/gm, '').trim()) continue;
+    entries.set(selected, entryCount(body));
+    if (options.brief) {
+      body = body.replace(/\r\n/g, '\n').replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, '\n\n');
+    }
+    if (options.absoluteTopicPaths) {
+      body = body.replace(
+        /\[topics\/([a-z0-9]+(?:-[a-z0-9]+)*\.md)\]\(topics\/\1\)/g,
+        (_link, name: string) => `\`${join(directory, 'topics', name).replaceAll('\\', '/')}\``,
+      );
+    }
+    const heading = selected === 'global' ? 'Global Memory' : `Project Memory (${projectId})`;
+    sections.push(`# [memux] ${heading}\n${body}`);
+  }
+  const state = options.reportState ? memoryState(options.scope ?? 'all', entries, projectId) : '';
+  const stateSize = contextBudget(state);
+  const clipped = clipSections(sections, {
+    chars: budget.chars - (state ? stateSize.chars + 2 : 0),
+    lines: budget.lines - (state ? stateSize.lines + 1 : 0),
+    bytes: budget.bytes - (state ? stateSize.bytes + 2 : 0),
+  });
+  const text = state && clipped.text ? `${state}\n\n${clipped.text}` : state || clipped.text;
+  const result = { ...(sections.length && projectId ? { projectId } : {}) };
+  return { ...result, text, truncated: clipped.truncated };
 }
 
 export async function memoryStats(paths: MemuxPaths, cwd: string): Promise<MemoryStats> {

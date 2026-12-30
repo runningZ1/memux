@@ -20,12 +20,16 @@ export async function hook(
     const fields = payload as Record<string, unknown>;
     const cwd = fields.cwd ?? fields.workspace_dir ?? fields.project_dir ?? process.cwd();
     if (typeof cwd !== 'string') throw new Error('Hook working directory must be a string.');
-    const { text } = await readContext(paths, cwd, { brief: true, absoluteTopicPaths: true });
+    const { text } = await readContext(paths, cwd, {
+      brief: true,
+      absoluteTopicPaths: true,
+      reportState: true,
+    });
     let output: object = {};
     if (text) {
       output =
         id === 'antigravity' && host !== 'gemini'
-          ? { systemMessage: text }
+          ? { inject_steps: [{ system_message: { system_message: text } }] }
           : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } };
     }
     process.stdout.write(`${JSON.stringify(output)}\n`);

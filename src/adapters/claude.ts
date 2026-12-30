@@ -15,7 +15,9 @@ import {
   planEntry,
   planFile,
   planProjectEntry,
+  planSkill,
   scanMemories,
+  skillHealth,
 } from './shared/files.js';
 import { hasSessionStartHook, mergeSessionStartHook } from './shared/json-hook-helper.js';
 
@@ -67,6 +69,10 @@ export class ClaudeAdapter implements CliAdapter {
   readonly id = 'claude';
   readonly displayName = 'Claude Code';
   constructor(private readonly paths: MemuxPaths) {}
+
+  private skillFile(): string {
+    return join(this.paths.claude, 'skills', 'memux', 'SKILL.md');
+  }
 
   async detect() {
     const override = this.directoryOverride(this.paths.userHome);
@@ -128,6 +134,7 @@ export class ClaudeAdapter implements CliAdapter {
       }
     }
     const changes = await planEntry(join(this.paths.claude, 'CLAUDE.md'), this.paths.claude);
+    changes.push(...(await planSkill(this.skillFile(), this.paths.claude)));
     const path = join(this.paths.claude, 'settings.json');
     if (JSON.stringify(settings) !== JSON.stringify(merged)) {
       changes.push(...(await planFile(path, jsonText(merged, await readText(path)), this.paths.claude)));
@@ -157,6 +164,7 @@ export class ClaudeAdapter implements CliAdapter {
 
   async checkHealth(options: AdapterOptions): Promise<HealthIssue[]> {
     const issues = await entryHealth(join(this.paths.claude, 'CLAUDE.md'));
+    issues.push(...(await skillHealth(this.skillFile())));
     const settings = await this.settings();
     if (options.suppressNativeMemory && settings.autoMemoryEnabled !== false) {
       issues.push(issue('MEMUX_E004', 'Claude autoMemoryEnabled must be false.'));

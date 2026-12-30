@@ -20,7 +20,9 @@ import {
   planEntry,
   planFile,
   planProjectEntry,
+  planSkill,
   scanMemories,
+  skillHealth,
 } from './files.js';
 import { sessionProject } from './pi-family-sessions.js';
 
@@ -39,6 +41,10 @@ export abstract class PiFamilyBase implements CliAdapter {
   protected abstract readonly agentDir: string;
   protected abstract readonly conflictFile: string;
 
+  private skillFile(): string {
+    return join(this.agentDir, 'skills', 'memux', 'SKILL.md');
+  }
+
   async detect() {
     return {
       installed: await isInstalled(this.id, this.configDir),
@@ -56,6 +62,7 @@ export abstract class PiFamilyBase implements CliAdapter {
       throw new MemuxError('EXTENSION_CONFLICT', `User-owned extension at ${extension}.`);
     }
     const changes = await planEntry(join(this.agentDir, 'AGENTS.md'), this.configDir);
+    changes.push(...(await planSkill(this.skillFile(), this.configDir)));
     if (options.manageProjectFiles && options.projectRoot) {
       changes.push(...(await planProjectEntry(join(options.projectRoot, 'AGENTS.md'), options.projectRoot)));
     }
@@ -67,6 +74,7 @@ export abstract class PiFamilyBase implements CliAdapter {
 
   async checkHealth(options: AdapterOptions): Promise<HealthIssue[]> {
     const issues = await entryHealth(join(this.agentDir, 'AGENTS.md'));
+    issues.push(...(await skillHealth(this.skillFile())));
     const extension = join(this.agentDir, 'extensions', 'memux.ts');
     if (options.installHooks && (await readText(extension)) !== renderPiExtension(this.id)) {
       issues.push(issue('MEMUX_E005', `Missing or modified ${this.id} memux extension.`));

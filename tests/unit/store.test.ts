@@ -79,6 +79,19 @@ describe('store', () => {
     expect((await readContext(paths, cwd)).text).toBe('');
   });
 
+  it('reports the memory state with and without saved entries', async () => {
+    await initStore(paths);
+    const empty = await readContext(paths, cwd, { reportState: true });
+    expect(empty.text.startsWith('# [memux] Memory state')).toBe(true);
+    expect(empty.text).toContain('No memory is saved');
+    await saveMemory(paths, cwd, input);
+    const filled = await readContext(paths, cwd, { reportState: true, brief: true });
+    expect(filled.text).toContain('Global memory: 0 entries.');
+    expect(filled.text).toContain('1 entries.');
+    expect(filled.text).toContain('# [memux] Project Memory');
+    expect(filled.text.length).toBeLessThan(6000);
+  });
+
   it('appends topics, merges tags, deduplicates entries, and isolates projects', async () => {
     const first = await saveMemory(paths, cwd, { ...input, tags: ['architecture'] });
     expect(first.topic).toBe('architecture-notes');

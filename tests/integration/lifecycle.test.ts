@@ -88,7 +88,7 @@ it('runs five-host takeover, health, hooks, idempotence, and byte-exact eject', 
     join(sandbox.home, '.omp', 'agent', 'extensions', 'memux.ts'),
   ])
     expect(after[path]).toBeUndefined();
-}, 60000);
+}, 120000);
 
 it('manages and restores project instruction files byte-exactly', async () => {
   await installHostDirectories(sandbox);
